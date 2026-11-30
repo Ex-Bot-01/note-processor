@@ -44,7 +44,8 @@ unresolved.
 
 1. **Build M3, or keep `np` an indexer.** Memo with three options, costs and risks:
    `docs/decision-memo-m3-or-indexer.md`. It answers the sub-question "`YYYY-MM-DD.md` at the root vs `daily/`" with
-   reasons; the ruling is what makes it a plan.
+   reasons; the ruling is what makes it a plan. The product owner's daily-loop vision, which answers the memo's
+   "what does Jott need first", is designed in `docs/design-m3-daily-loop.md` (assumes option C without the chat panel).
 2. **Should a `.txt` be a searchable note** (`[index] note_suffixes`, left open by issue #12)? Design:
    `docs/design-i12-note-suffixes.md`. No code exists and none should be written before the ruling.
 3. **F25, filed and unadjudicated**: an over-wide token renders a physical line holding only `-`; re-measured 2026-11-06

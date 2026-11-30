@@ -33,8 +33,9 @@ design that decided it — a change that contradicts an ADR is a decision to reo
   They keep their reasoning, including the parts that turned out wrong, because the wrong turn is often why the rule is
   worded that way.
 * **Awaiting a ruling** — [`decision-memo-m3-or-indexer.md`](decision-memo-m3-or-indexer.md) (build M3, or stay an indexer)
-  and [`design-i12-note-suffixes.md`](design-i12-note-suffixes.md) (should a `.txt` be a searchable note). Both are review
-  gates: no code exists for either, and none should be written before the human answers.
+  and [`design-i12-note-suffixes.md`](design-i12-note-suffixes.md) (should a `.txt` be a searchable note), plus
+  [`design-m3-daily-loop.md`](design-m3-daily-loop.md) (Jott's start page of today's tasks, daily files, LLM cleanup and
+  carry-over). All are review gates: no code exists for any of them, and none should be written before the human answers.
 * **Measured** — `measurement-*.md`: vector surface width, and the cost of diagnostics. A measurement names its method so
   someone can re-run it rather than trust it.
 * **Deferred work** — [`backlog-m2-followups.md`](backlog-m2-followups.md) holds the open engineering cards and what each
