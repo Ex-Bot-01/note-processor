@@ -34,27 +34,23 @@ unresolved.
   notifications, diagnostics that stay off until asked for, and packaged releases. `v0.6.1` adds nothing a client can see:
   it is the build of `main` after the module splits and the comment diet, measured against `v0.6.0`'s own asset and found
   identical down to the cosines. Notes: `release-notes/v0.4.0.md`, `v0.5.0.md`, `v0.5.1.md`, `v0.6.0.md`, `v0.6.1.md`.
-* **The second job has not started.** Everything above is the navigation half. The status half — daily files, item
-  timelines, the generated TODO segment, the chat panel — needs np to write inside a note file for the first time, which
-  is why it is a decision rather than a task: `docs/decision-memo-m3-or-indexer.md`.
+* **The second job is split, by ruling (ADR 0011, option A).** np stays the index and never writes a note file; the
+  client (Jott) builds the daily loop — daily files, the task fence, carry-over, the LLM cleanup — as designed in
+  `docs/design-m3-daily-loop.md`. np's part is tasks as a query: `docs/design-m3a-tasks-as-a-query.md`.
 * **Grading.** `.github/scripts/gates.sh` is the evidence a claim is made on; hosted CI runs Linux on `main` and the rest
   nightly, per pull request or on dispatch (`docs/developing.md`). Local green is not closure of a CI-graded claim.
 
 ## Open decisions — a human's call, not an agent's
 
-1. **Build M3, or keep `np` an indexer.** Memo with three options, costs and risks:
-   `docs/decision-memo-m3-or-indexer.md`. It answers the sub-question "`YYYY-MM-DD.md` at the root vs `daily/`" with
-   reasons; the ruling is what makes it a plan. The product owner's daily-loop vision, which answers the memo's
-   "what does Jott need first", is designed in `docs/design-m3-daily-loop.md` (assumes option C without the chat panel).
-2. **Should a `.txt` be a searchable note** (`[index] note_suffixes`, left open by issue #12)? Design:
+1. **Should a `.txt` be a searchable note** (`[index] note_suffixes`, left open by issue #12)? Design:
    `docs/design-i12-note-suffixes.md`. No code exists and none should be written before the ruling.
-3. **F25, filed and unadjudicated**: an over-wide token renders a physical line holding only `-`; re-measured 2026-11-06
+2. **F25, filed and unadjudicated**: an over-wide token renders a physical line holding only `-`; re-measured 2026-11-06
    at `2c65525`, the shape still renders and R2 still refuses it. Two ways out, both costing a decision: move the bullet
    onto the over-wide token (golden-affecting), or keep the renderer and amend R2 plus a deliberate golden.
-4. **CI's shape is money, so it stays a human decision.** Either raise the hosted-minute limit, or keep Windows and both
+3. **CI's shape is money, so it stays a human decision.** Either raise the hosted-minute limit, or keep Windows and both
    C++ feature rows off every merge and cache the vendor build. Until then: count a job's `steps` before believing a red
    main (`docs/developing.md`).
-5. **Is the comment-ratio target (0.35) still the goal, and on what basis?** Re-measured 2026-11-20 by *what a paragraph is
+4. **Is the comment-ratio target (0.35) still the goal, and on what basis?** Re-measured 2026-11-20 by *what a paragraph is
    about*, not by whether it carries a ticket marker (that first cut was wrong: only two whole lines are deletable history):
 
    * pure product/spec/ruling/date rationale — **934 lines (7%)**, and these leave the source under any reading;
@@ -68,7 +64,7 @@ unresolved.
    documentation" is a *code* change — gap-filling comments exist here because names carry no meaning (`chunk_state` answers a
    bare `i64`; `source_hash` is a `String` at two levels, backlog **D4**) — so it belongs to tasks 7/8, where tokens may change,
    not to task 6, which forbids it.
-6. **F31 still owes ~20 labelled retrieval queries** from the real vault (`query<TAB>path` per line), or a recorded
+5. **F31 still owes ~20 labelled retrieval queries** from the real vault (`query<TAB>path` per line), or a recorded
    decline with the reason. Without them, recall can be measured and precision cannot — which is also the blocker on any
    chat-panel claim.
 
@@ -86,7 +82,8 @@ unresolved.
 
 ## Next three actions
 
-1. Rule on the two documents named above — they gate code, and one of them decides whether this project has a second job.
+1. Rule on the `.txt` design named above (it gates code), and ship np's half of the daily loop: items with structure, note
+   dates and `items.list` (`docs/design-m3a-tasks-as-a-query.md`).
 2. Pay the chunks-owed count in the scan report: it is the one number in `np embed`'s story that a person cannot ask for
    today. The definition is in the M2a backlog; the field, and what "owed" means once a chunker bump retires vectors, are not.
 3. Settle F25 one way or the other, since both fixes touch goldens and neither should be chosen by whoever happens to be
