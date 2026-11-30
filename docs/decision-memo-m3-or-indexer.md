@@ -1,6 +1,6 @@
 # Decision memo — build M3, or keep `np` an indexer
 
-Status: **for the human's ruling**, written 2026-11-20. No code was written for this memo and no existing file was
+Status: **ruled 2026-11-30: option A** ([ADR 0011](adr/0011-np-stays-an-indexer.md)); written 2026-11-20. No code was written for this memo and no existing file was
 changed. Every claim names a file that was opened; anything not measured here or read in the repository is marked
 *unmeasured*.
 
