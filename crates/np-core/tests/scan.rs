@@ -27,6 +27,10 @@ const CORPUS_ATTACHMENTS: i64 = 1;
 /// Tracked files of every kind.
 const CORPUS_FILES: i64 = CORPUS_NOTES + CORPUS_ATTACHMENTS;
 
+/// What rewinding past **migration 12** has to undo: the item and note columns it added, and the index on one of them.
+/// The index first, because SQLite refuses to drop a column an index still names.
+const REWIND_MIGRATION_12: &str = "DROP INDEX items_anchor;      ALTER TABLE items DROP COLUMN anchor; ALTER TABLE items DROP COLUMN depth;      ALTER TABLE items DROP COLUMN parent_line;      ALTER TABLE notes DROP COLUMN date; ALTER TABLE notes DROP COLUMN date_source;";
+
 /// A workspace copy plus the config that points its data dir at the same tempdir.
 /// Undoing **migration 11** when a fixture rewinds `schema_version` past it: the keyword index and its three triggers, or the
 /// next open replays that entry onto a schema that still holds them and fails on `table notes_fts already exists`. The same
@@ -4970,7 +4974,7 @@ fn rewind_past_the_merge(open: &Db) {
          DROP TABLE media_embeddings; DROP TABLE media_path; DROP TABLE media;
          DROP TABLE model_files;
          DROP TABLE models;
-         {REWIND_MIGRATION_11}",
+         {REWIND_MIGRATION_12} {REWIND_MIGRATION_11}",
             db::NOTE_MERGE_KEY
         ))
         .expect("test setup: rewind past migration 5");
@@ -6223,5 +6227,67 @@ fn a_scan_waits_for_another_writer_instead_of_failing_busy() {
     assert_eq!(
         report.added, 1,
         "the note written under the lock is indexed"
+    );
+}
+
+#[test]
+fn a_scan_stores_item_structure_and_note_dates() {
+    let ws = scratch(
+        &[
+            (
+                "daily/2026-11-28.md",
+                "---\ndate: 2026-11-28\n---\n# Friday\n\n- [ ] Send offer ^t-7f3a\n  - [x] Check prices ^t-7f3b\n",
+            ),
+            ("daily/2026-11-29-meeting.md", "- [ ] Follow up\n"),
+            ("projects/infra.md", "- [ ] Renew certificate\n"),
+        ],
+        100,
+    );
+    scan(&ws.root, &ws.cfg).expect("scan");
+    let open = ws.db();
+    assert_eq!(
+        texts(
+            &open,
+            "SELECT n.rel || '|' || i.line || '|' || i.text || '|' || i.state || '|' || COALESCE(i.anchor, '-')
+                    || '|' || i.depth || '|' || COALESCE(i.parent_line, '-')
+               FROM items i JOIN notes n ON n.id = i.note_id ORDER BY n.rel, i.line",
+        ),
+        [
+            "daily/2026-11-28.md|6|Send offer|open|t-7f3a|0|-",
+            "daily/2026-11-28.md|7|Check prices|done|t-7f3b|1|6",
+            "daily/2026-11-29-meeting.md|1|Follow up|open|-|0|-",
+            "projects/infra.md|1|Renew certificate|open|-|0|-",
+        ]
+    );
+    assert_eq!(
+        texts(
+            &open,
+            "SELECT rel || '|' || COALESCE(date, '-') || '|' || COALESCE(date_source, '-') FROM notes ORDER BY rel",
+        ),
+        [
+            "daily/2026-11-28.md|2026-11-28|frontmatter",
+            "daily/2026-11-29-meeting.md|2026-11-29|filename",
+            "projects/infra.md|-|-",
+        ]
+    );
+
+    // A note whose date goes away gets NULL back on the re-parse, not the day it used to carry.
+    fs::write(
+        ws.root.join("daily/2026-11-28.md"),
+        "- [ ] no date any more\n",
+    )
+    .expect("test setup: rewrite note");
+    fs::rename(
+        ws.root.join("daily/2026-11-28.md"),
+        ws.root.join("daily/undated.md"),
+    )
+    .expect("test setup: rename note");
+    scan(&ws.root, &ws.cfg).expect("second scan");
+    assert_eq!(
+        texts(
+            &ws.db(),
+            "SELECT COALESCE(date, '-') || '|' || COALESCE(date_source, '-') FROM notes WHERE rel = 'daily/undated.md'",
+        ),
+        ["-|-"]
     );
 }

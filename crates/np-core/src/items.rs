@@ -75,6 +75,15 @@ pub struct ItemCandidate {
     /// line's own casing). A checkbox records its canonical form, `[ ]` or `[x]`, because a box comes
     /// from this module's rule rather than from config.
     pub marker: String,
+    /// The item's anchor without its caret (`t-7f3a`), or nothing. See [`split_anchor`] for the one
+    /// spelling that counts; ADR 0006 merges item identity on this and on nothing fuzzier.
+    pub anchor: Option<String>,
+    /// How many still-open items this one is nested under: 0 at the top of a list.
+    pub depth: usize,
+    /// The 1-based line of the item this one is nested under. A line rather than a row id because
+    /// items have none — every rescan rewrites a note's rows — and within one version of a note a
+    /// line names exactly one item.
+    pub parent_line: Option<usize>,
 }
 
 /// Every item candidate a note's text carries, in reading order, at most one per line.
@@ -109,11 +118,27 @@ pub struct ItemCandidate {
 pub fn extract_items(raw: &str, markers: &MarkerConfig) -> Vec<ItemCandidate> {
     let set = MarkerSet::new(markers);
     let mut found = Vec::new();
+    // The items a later, deeper line could still be nested under, as `(indent, line)`.
+    let mut open: Vec<(usize, usize)> = Vec::new();
     for (number, line) in prose_lines(raw, body_start(raw)) {
         if is_heading_line(line) {
+            open.clear();
             continue;
         }
-        let body = strip_bullet(line);
+        if line.trim().is_empty() {
+            // A blank line closes nothing: a list with air between its items keeps its nesting.
+            continue;
+        }
+        // Any line closes every item indented at least as far as itself — an unindented paragraph
+        // ends the list, and a plain bullet takes the indented boxes under it away from the task above.
+        let indent = indent_width(line);
+        while open.last().is_some_and(|&(width, _)| width >= indent) {
+            open.pop();
+        }
+        // The anchor comes off before any marker is looked for, so `^t-done` can never be read as
+        // the keyword `done`.
+        let (line_body, anchor) = split_anchor(line);
+        let body = strip_bullet(line_body);
         let hit = checkbox(body).or_else(|| {
             set.find(body)
                 .map(|(start, end, marker)| (start, end, marker.state, marker.text.as_str()))
@@ -127,9 +152,66 @@ pub fn extract_items(raw: &str, markers: &MarkerConfig) -> Vec<ItemCandidate> {
             line: number,
             state,
             marker: marker.to_string(),
+            anchor: anchor.map(str::to_string),
+            depth: open.len(),
+            parent_line: open.last().map(|&(_, parent)| parent),
         });
+        open.push((indent, number));
     }
     found
+}
+
+/// The display width of a line's leading whitespace: a space is one column and a tab advances to the
+/// next multiple of [`TAB_WIDTH`]. Any other character ends the indent, so a non-breaking space is text.
+fn indent_width(line: &str) -> usize {
+    let mut width = 0;
+    for ch in line.chars() {
+        match ch {
+            ' ' => width += 1,
+            '\t' => width += TAB_WIDTH - width % TAB_WIDTH,
+            _ => break,
+        }
+    }
+    width
+}
+
+/// How many columns a tab advances to, for nesting only: the common editor default, and the width at
+/// which a tab-indented checkbox under a space-indented one still reads as its child.
+const TAB_WIDTH: usize = 4;
+
+/// The anchor's fixed head. The caret is block-reference syntax; `t-` is the part that names a task.
+const ANCHOR_HEAD: &str = "^t-";
+
+/// The shortest and longest tail an anchor may have after `^t-`.
+const ANCHOR_TAIL: std::ops::RangeInclusive<usize> = 4..=12;
+
+/// The line without its trailing anchor, and the anchor without its caret — or the line unchanged and
+/// nothing.
+///
+/// Exactly one spelling counts: `^t-` and 4 to 12 characters from `[0-9a-z]`, ending the line (trailing
+/// whitespace aside) and preceded by whitespace. Uppercase, a tail of the wrong length, a caret glued to
+/// the word before it, or an anchor mid-line is no anchor, and the line keeps those bytes as text: a
+/// near-miss is never guessed into an identity (ADR 0006).
+fn split_anchor(line: &str) -> (&str, Option<&str>) {
+    let trimmed = line.trim_end();
+    let Some(head) = trimmed.rfind(ANCHOR_HEAD) else {
+        return (line, None);
+    };
+    let tail = &trimmed[head + ANCHOR_HEAD.len()..];
+    let well_formed = ANCHOR_TAIL.contains(&tail.len())
+        && tail
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase());
+    // `^` is ASCII, so `head` is a character boundary and so is the end of what precedes it.
+    let spaced = trimmed[..head]
+        .chars()
+        .next_back()
+        .is_some_and(char::is_whitespace);
+    if well_formed && spaced {
+        (&trimmed[..head], Some(&trimmed[head + 1..]))
+    } else {
+        (line, None)
+    }
 }
 
 /// The line with its list bullet removed: `-`, `*`, `+`, or digits followed by `.` or `)`, each of

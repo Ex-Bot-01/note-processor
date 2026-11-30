@@ -519,3 +519,54 @@ fn words_counted_over_body_only() {
     assert_eq!(parse_markdown("```\nalpha beta\n```\ngamma", "fb").words, 1);
     assert_eq!(parse_markdown("   \n\t\n", "fb").words, 0);
 }
+
+#[test]
+fn a_note_date_comes_from_frontmatter_first_then_the_filename() {
+    use np_core::parse::DateSource;
+    let date = |raw: &str, stem: &str| parse_markdown(raw, stem).date;
+    let day = |d: &str, source| Some((d.to_string(), source));
+
+    // Frontmatter wins over the filename, quoted or not, and a datetime counts as its day.
+    assert_eq!(
+        date("---\ndate: 2026-11-28\n---\nbody\n", "2026-11-30"),
+        day("2026-11-28", DateSource::Frontmatter)
+    );
+    assert_eq!(
+        date("---\ndate: \"2026-11-28T09:30\"\n---\n", "x"),
+        day("2026-11-28", DateSource::Frontmatter)
+    );
+    assert_eq!(
+        date("---\ndate: 2026-11-28 09:30\n---\n", "x"),
+        day("2026-11-28", DateSource::Frontmatter)
+    );
+    // An impossible frontmatter day is not rounded; the filename is tried next.
+    assert_eq!(
+        date("---\ndate: 2026-02-30\n---\n", "2026-11-30-meeting"),
+        day("2026-11-30", DateSource::Filename)
+    );
+    // The separators a stem may continue with after its day, and the ones it may not.
+    for stem in [
+        "2026-11-30",
+        "2026-11-30-2",
+        "2026-11-30_standup",
+        "2026-11-30 standup",
+        "2026-11-30.v2",
+    ] {
+        assert_eq!(
+            date("body\n", stem),
+            day("2026-11-30", DateSource::Filename),
+            "{stem:?}"
+        );
+    }
+    for stem in [
+        "2026-11-30x",
+        "notes 2026-11-30",
+        "2026-11-3",
+        "20261130",
+        "2026-11-31",
+    ] {
+        assert_eq!(date("body\n", stem), None, "{stem:?}");
+    }
+    // A date written in the body is prose, not metadata.
+    assert_eq!(date("date: 2026-11-28\n", "x"), None);
+}

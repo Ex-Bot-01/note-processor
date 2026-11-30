@@ -236,6 +236,8 @@ fn the_schema_is_what_the_plan_mandates() {
             "files_case_bytes",
             "files_case_key",
             "files_rel",
+            // Migration 12's lookup of one task by its anchor; partial, because most items carry none.
+            "items_anchor",
             "links_dst_note_id",
             // Migration 10's lifecycle accessors both ask "does any path still hold this media row", which without an
             // index on `media_id` is a full scan of `media_path` per media row.
@@ -253,14 +255,18 @@ fn the_schema_is_what_the_plan_mandates() {
             "files",
             "id rel_bytes case_bytes rel case_key abs hash size mtime state last_seen file_id",
         ),
+        // Migration 12 appends the note's date and the item's anchor and nesting, by `ADD COLUMN` like every later step.
         (
             "notes",
-            "id rel_bytes rel title title_source encoding word_count body",
+            "id rel_bytes rel title title_source encoding word_count body date date_source",
         ),
         ("headings", "note_id level text line"),
         ("tags", "note_id tag"),
         ("links", "src_note_id dst_note_id kind target line origin"),
-        ("items", "note_id text line state marker"),
+        (
+            "items",
+            "note_id text line state marker anchor depth parent_line",
+        ),
         ("meta", "key value"),
         // Migration 7's three tables, pinned by the same argument as the rest: the chunker writes them and the
         // provider reads them column by column, so a rename here has to break that code rather than merely differ.
@@ -3334,6 +3340,10 @@ const LOSSY_BYTES: &str = "X'61E4622E6D64'";
 /// is an expectation and not a second call to the code under test.
 const LOSSY_DISPLAY: &str = "a\u{FFFD}b.md";
 
+/// What rewinding past **migration 12** has to undo: the item and note columns it added, and the index on one of them.
+/// The index first, because SQLite refuses to drop a column an index still names.
+const REWIND_MIGRATION_12: &str = "DROP INDEX items_anchor;      ALTER TABLE items DROP COLUMN anchor; ALTER TABLE items DROP COLUMN depth;      ALTER TABLE items DROP COLUMN parent_line;      ALTER TABLE notes DROP COLUMN date; ALTER TABLE notes DROP COLUMN date_source;";
+
 /// Plant F19 §5's shape and leave the file claiming version four, so the next open runs migration 5:
 /// one `rel_bytes` holding two note rows (ids 4 and 9 — the winner is 4 by `MIN(id)`, and the ids are
 /// non-consecutive because that is what a legacy file looks like), derived rows hanging off **both**, and
@@ -3395,7 +3405,7 @@ fn seed_duplicate_pair_at_version_four(path: &Path) {
          DROP TABLE media_embeddings; DROP TABLE media_path; DROP TABLE media;
          DROP TABLE model_files;
          DROP TABLE models;
-         {REWIND_MIGRATION_11}"
+         {REWIND_MIGRATION_12} {REWIND_MIGRATION_11}"
     ))
     .expect("test setup: rewind the file to version four");
     assert_eq!(
@@ -3499,7 +3509,7 @@ fn seed_two_duplicate_groups_at_version_four(path: &Path) {
          DROP TABLE media_embeddings; DROP TABLE media_path; DROP TABLE media;
          DROP TABLE model_files;
          DROP TABLE models;
-         {REWIND_MIGRATION_11}"
+         {REWIND_MIGRATION_12} {REWIND_MIGRATION_11}"
     ))
     .expect("test setup: rewind the file to version four");
 }
@@ -3549,7 +3559,7 @@ fn seed_nine_duplicate_groups_at_version_four(path: &Path) {
          DROP TABLE media_embeddings; DROP TABLE media_path; DROP TABLE media;
          DROP TABLE model_files;
          DROP TABLE models;
-         {REWIND_MIGRATION_11}"
+         {REWIND_MIGRATION_12} {REWIND_MIGRATION_11}"
     ))
     .expect("test setup: rewind the file to version four");
 }
@@ -3587,7 +3597,7 @@ fn seed_keyless_display_pair_at_version_four(path: &Path) {
          DROP TABLE media_embeddings; DROP TABLE media_path; DROP TABLE media;
          DROP TABLE model_files;
          DROP TABLE models;
-         {REWIND_MIGRATION_11}"
+         {REWIND_MIGRATION_12} {REWIND_MIGRATION_11}"
     ))
     .expect("test setup: rewind the file to version four");
 }
@@ -4263,7 +4273,7 @@ fn the_merge_gate_refuses_damage_that_no_merge_could_have_caused() {
          DROP TABLE media_embeddings; DROP TABLE media_path; DROP TABLE media;
          DROP TABLE model_files;
          DROP TABLE models;
-         {REWIND_MIGRATION_11}"
+         {REWIND_MIGRATION_12} {REWIND_MIGRATION_11}"
         ))
         .expect("test setup: rewind the file to version four");
 

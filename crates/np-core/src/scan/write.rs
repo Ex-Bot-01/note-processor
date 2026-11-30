@@ -522,6 +522,17 @@ fn store_note(
         )?,
     };
 
+    // The date goes on in its own statement so both arms above — and `db::insert_note`, which other
+    // writers share — stay what they were; a note whose date went away gets NULL back, not the old day.
+    let (date, date_source) = match &doc.date {
+        Some((day, source)) => (Some(day.as_str()), Some(source.as_str())),
+        None => (None, None),
+    };
+    db.0.execute(
+        "UPDATE notes SET date = ?2, date_source = ?3 WHERE id = ?1",
+        params![id, date, date_source],
+    )?;
+
     db.0.execute("DELETE FROM headings WHERE note_id = ?1", params![id])?;
     db.0.execute("DELETE FROM tags WHERE note_id = ?1", params![id])?;
     db.0.execute("DELETE FROM items WHERE note_id = ?1", params![id])?;
@@ -547,14 +558,19 @@ fn store_note(
     }
     for item in items {
         db.0.prepare_cached(
-            "INSERT INTO items (note_id, text, line, state, marker) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO items (note_id, text, line, state, marker, anchor, depth, parent_line)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?
         .execute(params![
             id,
             item.text,
             i64::try_from(item.line).unwrap_or(i64::MAX),
             item.state.as_str(),
-            item.marker
+            item.marker,
+            item.anchor,
+            i64::try_from(item.depth).unwrap_or(i64::MAX),
+            item.parent_line
+                .map(|line| i64::try_from(line).unwrap_or(i64::MAX))
         ])?;
     }
     Ok(id)

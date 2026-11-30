@@ -21,3 +21,66 @@ pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
     } as u32;
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
+
+/// `(year, month, day)` for a `YYYY-MM-DD` that names a real day, or nothing.
+///
+/// Exactly ten ASCII characters, digits where digits belong, and a day the month has: `2026-02-29` is
+/// not a day and neither is `2026-13-01`. A string that is almost a date is refused rather than rounded,
+/// because a client compares these and a wrong day is worse than none.
+pub fn parse_day(text: &str) -> Option<(i64, u32, u32)> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let digits = |range: std::ops::Range<usize>| -> Option<u32> {
+        let part = &text[range];
+        part.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| part.parse().ok())
+            .flatten()
+    };
+    let (year, month, day) = (digits(0..4)?, digits(5..7)?, digits(8..10)?);
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    (1..=days_in_month)
+        .contains(&day)
+        .then_some((i64::from(year), month, day))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_day_is_parsed_only_when_the_calendar_has_it() {
+        assert_eq!(parse_day("2026-11-30"), Some((2026, 11, 30)));
+        assert_eq!(parse_day("2024-02-29"), Some((2024, 2, 29)), "a leap day");
+        assert_eq!(
+            parse_day("2000-02-29"),
+            Some((2000, 2, 29)),
+            "a 400-year leap day"
+        );
+        for refused in [
+            "2026-02-29",
+            "1900-02-29",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-04-31",
+            "2026-11-00",
+            "2026-1-30",
+            "2026/11/30",
+            "2026-11-30x",
+            "+026-11-30",
+            "２０２６-11-30",
+            "",
+        ] {
+            assert_eq!(parse_day(refused), None, "{refused:?} is not a day");
+        }
+    }
+}

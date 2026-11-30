@@ -380,6 +380,21 @@ pub const MIGRATIONS: &[Migration] = &[
     END;
     "#,
     ),
+    // **Migration 12 — tasks a client can read back.** An item's anchor, its nesting, and the day its note is about
+    // (`docs/design-m3a-tasks-as-a-query.md`). Every column arrives empty: they are derived from note text, and
+    // `PARSE_VERSION` 2 makes the next scan re-parse every note rather than this step guessing from stored bodies.
+    // The anchor index is partial because most items carry none, and the lookup it serves only ever asks for one.
+    Migration::Sql(
+        r#"
+    ALTER TABLE items ADD COLUMN anchor TEXT;
+    ALTER TABLE items ADD COLUMN depth INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE items ADD COLUMN parent_line INTEGER;
+    ALTER TABLE notes ADD COLUMN date TEXT;
+    ALTER TABLE notes ADD COLUMN date_source TEXT
+        CHECK (date_source IN ('frontmatter','filename'));
+    CREATE INDEX items_anchor ON items(anchor) WHERE anchor IS NOT NULL;
+    "#,
+    ),
 ];
 
 /// One step of the schema, as one entry of [`MIGRATIONS`].
