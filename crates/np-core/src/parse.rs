@@ -39,7 +39,29 @@ use crate::links::{extract_links, RawLink};
 /// before this constant recorded nothing at all, which is not a version and therefore refreshes on its
 /// first scan. That single refresh is what carries the current frontmatter-recognition and tag-display
 ///   changes into the files M1 already indexed.
-pub const PARSE_VERSION: u32 = 1;
+///
+/// Version 2 adds an item's anchor, depth and parent, and a note's date: columns migration 12 adds empty,
+/// which only a re-parse can fill.
+pub const PARSE_VERSION: u32 = 2;
+
+/// Where a note's date came from (`notes.date_source`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateSource {
+    /// A frontmatter `date:` whose value starts with a real calendar day.
+    Frontmatter,
+    /// A filename stem that starts with one.
+    Filename,
+}
+
+impl DateSource {
+    /// The `notes.date_source` spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DateSource::Frontmatter => "frontmatter",
+            DateSource::Filename => "filename",
+        }
+    }
+}
 
 /// Which source supplied a note's title, so the catalog can say where it came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -102,6 +124,8 @@ pub struct NoteDoc {
     /// the same raw text. Unlike the three fields above it this includes the frontmatter block:
     /// a wikilink written in `related:` is prose the author meant.
     pub links: Vec<RawLink>,
+    /// The day this note is about, `YYYY-MM-DD`, and where that came from — see `note_date` (private).
+    pub date: Option<(String, DateSource)>,
 }
 
 /// Read one note's text.
@@ -141,7 +165,34 @@ pub fn parse_markdown(raw: &str, fallback_title: &str) -> NoteDoc {
         tags: tags.into_tags(),
         words,
         links: extract_links(raw),
+        date: note_date(head.date.as_deref(), fallback_title),
     }
+}
+
+/// The day a note is about: a frontmatter `date:` first, then the filename stem, then nothing.
+///
+/// Both have to **start** with a real calendar day. The frontmatter value may go on after a `T` or a
+/// space, so a datetime counts as its day; the stem may go on after `-`, `_`, `.` or a space, so
+/// `2026-11-30-meeting` is that day's note. An impossible day (`2026-02-30`) is not a date, and the next
+/// source is tried — a typo is never rounded into a neighbouring day. The folder plays no part: a client
+/// keeps its daily notes wherever it likes.
+fn note_date(frontmatter: Option<&str>, stem: &str) -> Option<(String, DateSource)> {
+    if let Some(day) = frontmatter.and_then(|value| leading_day(value, &['T', ' '])) {
+        return Some((day.to_string(), DateSource::Frontmatter));
+    }
+    leading_day(stem, &['-', '_', '.', ' ']).map(|day| (day.to_string(), DateSource::Filename))
+}
+
+/// The `YYYY-MM-DD` that `text` starts with, when it names a real day and is followed by the end of
+/// `text` or one of `then`.
+fn leading_day<'a>(text: &'a str, then: &[char]) -> Option<&'a str> {
+    let day = text.get(..10)?;
+    match text[10..].chars().next() {
+        None => {}
+        Some(next) if then.contains(&next) => {}
+        Some(_) => return None,
+    }
+    crate::date::parse_day(day).map(|_| day)
 }
 
 /// The frontmatter block, if the file has one, and where its body begins.
@@ -160,6 +211,8 @@ struct Frontmatter {
     /// and that region passes [`read_frontmatter`]'s test — it holds a [`key_line`] or nothing but
     /// blank lines. Without the closing line, or with a content-only region, the whole file is body.
     recognised: bool,
+    /// `date:` value with quotes stripped and trimmed; [`note_date`] decides whether it is a day.
+    date: Option<String>,
 }
 
 /// The hand-rolled YAML subset this accepts: a scalar `title:` and `tags:` as either an inline
@@ -188,6 +241,7 @@ fn read_frontmatter(raw: &str) -> Frontmatter {
         tags: Vec::new(),
         body_start: 1,
         recognised: false,
+        date: None,
     };
 
     let mut rest = lines(raw);
@@ -217,6 +271,13 @@ fn read_frontmatter(raw: &str) -> Frontmatter {
             block_tags = false;
             if head.title.is_none() {
                 head.title = scalar(value);
+            }
+            continue;
+        }
+        if let Some(value) = text.strip_prefix("date:") {
+            block_tags = false;
+            if head.date.is_none() {
+                head.date = scalar(value);
             }
             continue;
         }

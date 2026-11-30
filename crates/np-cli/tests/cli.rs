@@ -32,6 +32,10 @@ const CORPUS_ATTACHMENTS: u64 = 1;
 /// Tracked files of every kind: the notes plus one image.
 const CORPUS_FILES: u64 = CORPUS_NOTES + CORPUS_ATTACHMENTS;
 
+/// What rewinding past **migration 12** has to undo: the item and note columns it added, and the index on one of them.
+/// The index first, because SQLite refuses to drop a column an index still names.
+const REWIND_MIGRATION_12: &str = "DROP INDEX items_anchor;      ALTER TABLE items DROP COLUMN anchor; ALTER TABLE items DROP COLUMN depth;      ALTER TABLE items DROP COLUMN parent_line;      ALTER TABLE notes DROP COLUMN date; ALTER TABLE notes DROP COLUMN date_source;";
+
 /// A workspace copy whose data dir lives in the same tempdir.
 /// Undoing **migration 11** where a fixture rewinds `schema_version` past it, or the next open replays that entry onto a
 /// schema that still holds the keyword index and fails on `table notes_fts already exists`. Copies of this live in
@@ -1204,7 +1208,7 @@ fn seed_duplicate_pair_at_version_four(ws: &Workspace) {
          DROP TABLE media_embeddings; DROP TABLE media_path; DROP TABLE media;
          DROP TABLE model_files;
          DROP TABLE models;
-         {REWIND_MIGRATION_11}"
+         {REWIND_MIGRATION_12} {REWIND_MIGRATION_11}"
     ))
     .expect("test setup: rewind the file to version four");
     assert_eq!(
@@ -1360,7 +1364,7 @@ fn rewind_to_version_four_without_a_pair(ws: &Workspace) {
          DROP TABLE media_embeddings; DROP TABLE media_path; DROP TABLE media;
          DROP TABLE model_files;
          DROP TABLE models;
-         {REWIND_MIGRATION_11}"
+         {REWIND_MIGRATION_12} {REWIND_MIGRATION_11}"
     ))
     .expect("test setup: rewind the file to version four");
     assert_eq!(

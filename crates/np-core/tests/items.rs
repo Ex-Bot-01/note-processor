@@ -459,3 +459,169 @@ fn line_numbers_survive_line_endings() {
         [("only", 1, ItemState::Open, "[ ]")]
     );
 }
+
+/// The structural shape of a candidate list: text, line, anchor, depth and parent line.
+/// One row of [`shape`]: text, line, anchor, depth, parent line.
+type Shape<'a> = (&'a str, usize, Option<&'a str>, usize, Option<usize>);
+
+fn shape(items: &[ItemCandidate]) -> Vec<Shape<'_>> {
+    items
+        .iter()
+        .map(|item| {
+            (
+                item.text.as_str(),
+                item.line,
+                item.anchor.as_deref(),
+                item.depth,
+                item.parent_line,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_anchor_is_cut_from_the_text_and_kept_without_its_caret() {
+    let markers = MarkerConfig::default();
+    assert_eq!(
+        shape(&extract_items("- [ ] Call Anna ^t-7f3a\n", &markers)),
+        [("Call Anna", 1, Some("t-7f3a"), 0, None)]
+    );
+    // Trailing whitespace after the anchor is still the end of the line; twelve characters is the longest tail.
+    assert_eq!(
+        shape(&extract_items(
+            "- [x] Done thing ^t-0123456789ab  \n",
+            &markers
+        )),
+        [("Done thing", 1, Some("t-0123456789ab"), 0, None)]
+    );
+    // A keyword item carries an anchor the same way, and the anchor comes off before any marker is looked for, so
+    // a tail that spells a keyword is never read as one.
+    let keyword = extract_items("Vertrag angefragt erledigt ^t-a1b2\n", &markers);
+    assert_eq!(
+        shape(&keyword),
+        [("Vertrag angefragt", 1, Some("t-a1b2"), 0, None)]
+    );
+    assert_eq!(keyword[0].state, ItemState::Done);
+    let tail_spells_done = extract_items("- [ ] write report ^t-done\n", &markers);
+    assert_eq!(
+        found(&tail_spells_done),
+        [("write report", 1, ItemState::Open, "[ ]")],
+        "`^t-done` is an anchor, not the keyword `done`"
+    );
+    assert_eq!(tail_spells_done[0].anchor.as_deref(), Some("t-done"));
+}
+
+#[test]
+fn a_near_miss_is_no_anchor_and_stays_in_the_text() {
+    let markers = MarkerConfig::default();
+    for (line, text) in [
+        ("- [ ] too short ^t-abc", "too short ^t-abc"),
+        (
+            "- [ ] too long ^t-0123456789abc",
+            "too long ^t-0123456789abc",
+        ),
+        ("- [ ] uppercase ^t-7F3A", "uppercase ^t-7F3A"),
+        ("- [ ] glued^t-7f3a", "glued^t-7f3a"),
+        ("- [ ] mid ^t-7f3a line", "mid ^t-7f3a line"),
+        ("- [ ] other head ^x-7f3a", "other head ^x-7f3a"),
+        ("- [ ] punctuation ^t-7f3a.", "punctuation ^t-7f3a."),
+    ] {
+        let items = extract_items(line, &markers);
+        assert_eq!(shape(&items), [(text, 1, None, 0, None)], "{line:?}");
+    }
+    // An anchor on a line that carries no status names no task, so it yields nothing.
+    assert!(extract_items("just a paragraph ^t-7f3a\n", &markers).is_empty());
+}
+
+#[test]
+fn nesting_follows_indentation_and_names_the_parent_line() {
+    let markers = MarkerConfig::default();
+    let note = "\
+- [ ] Send offer ^t-7f3a
+  - [ ] Check prices ^t-7f3b
+  - [x] Get approval
+    - [ ] Ask Bo
+- [ ] Prepare workshop
+";
+    assert_eq!(
+        shape(&extract_items(note, &markers)),
+        [
+            ("Send offer", 1, Some("t-7f3a"), 0, None),
+            ("Check prices", 2, Some("t-7f3b"), 1, Some(1)),
+            ("Get approval", 3, None, 1, Some(1)),
+            ("Ask Bo", 4, None, 2, Some(3)),
+            ("Prepare workshop", 5, None, 0, None),
+        ]
+    );
+}
+
+#[test]
+fn a_tab_is_four_columns_and_blank_lines_close_nothing() {
+    let markers = MarkerConfig::default();
+    let note =
+        "- [ ] parent\n\n\t- [ ] tab child\n    - [ ] space sibling\n\n\t\t- [ ] grandchild\n";
+    assert_eq!(
+        shape(&extract_items(note, &markers)),
+        [
+            ("parent", 1, None, 0, None),
+            ("tab child", 3, None, 1, Some(1)),
+            ("space sibling", 4, None, 1, Some(1)),
+            ("grandchild", 6, None, 2, Some(4)),
+        ]
+    );
+}
+
+#[test]
+fn a_heading_a_paragraph_or_a_plain_bullet_closes_what_it_should() {
+    let markers = MarkerConfig::default();
+    // A heading empties the stack; so does an unindented paragraph.
+    let note = "\
+- [ ] a
+## Next
+  - [ ] after heading
+- [ ] b
+Some prose.
+  - [ ] after prose
+";
+    assert_eq!(
+        shape(&extract_items(note, &markers)),
+        [
+            ("a", 1, None, 0, None),
+            ("after heading", 3, None, 0, None),
+            ("b", 4, None, 0, None),
+            ("after prose", 6, None, 0, None),
+        ]
+    );
+    // A plain bullet at the task's own level takes the indented boxes under it away from the task above; a
+    // continuation line indented deeper than the task does not close it.
+    let note = "\
+- [ ] task
+  continued text
+  - [ ] child of task
+- notes
+  - [ ] child of notes
+";
+    assert_eq!(
+        shape(&extract_items(note, &markers)),
+        [
+            ("task", 1, None, 0, None),
+            ("child of task", 3, None, 1, Some(1)),
+            ("child of notes", 5, None, 0, None),
+        ]
+    );
+}
+
+#[test]
+fn nesting_is_the_same_for_crlf_and_ignores_fenced_lines() {
+    let markers = MarkerConfig::default();
+    // A fence opens only at column 0 (the shared `prose_lines` rule), and its lines are not seen at all — so they
+    // close nothing, and `b` is still `a`'s child.
+    let lf = "- [ ] a\n```\n- [ ] fenced\n```\n  - [ ] b ^t-b0b0\n";
+    let crlf = lf.replace('\n', "\r\n");
+    let expected = [
+        ("a", 1, None, 0, None),
+        ("b", 5, Some("t-b0b0"), 1, Some(1)),
+    ];
+    assert_eq!(shape(&extract_items(lf, &markers)), expected);
+    assert_eq!(shape(&extract_items(&crlf, &markers)), expected);
+}
