@@ -5010,3 +5010,61 @@ fn concurrent_writers_never_emit_the_raw_sqlite_error() {
         );
     }
 }
+
+/// **`np items` prints a person's view of the tasks**: one block per note with where its date came from, subtasks indented,
+/// the line number and anchor on each line, and a count. An unscanned workspace says so and exits 0; a filter it cannot
+/// honour exits 1 naming the problem.
+#[test]
+fn np_items_prints_tasks_by_note_and_refuses_a_bad_filter() {
+    let ws = workspace();
+    let daily = ws.root.join("daily");
+    fs::create_dir_all(&daily).expect("test setup: daily dir");
+    fs::write(
+        daily.join("2026-11-28.md"),
+        "# Friday\n\n- [ ] Send offer ^t-7f3a\n  - [ ] Check prices ^t-7f3b\n- [x] Book room\n",
+    )
+    .expect("test setup: daily note");
+
+    let unscanned = run(&mut ws.command(&["items"]));
+    unscanned.assert_success();
+    assert!(
+        unscanned.stdout().contains("is not indexed yet"),
+        "{}",
+        unscanned.stdout()
+    );
+
+    run(&mut ws.command(&["scan"])).assert_success();
+    let printed = run(&mut ws.command(&["items", "--prefix", "daily/"]));
+    printed.assert_success();
+    assert_eq!(
+        printed.stdout(),
+        "daily/2026-11-28.md  (2026-11-28, filename)\n  [ ] Send offer  :3  ^t-7f3a\n    [ ] Check prices  :4  ^t-7f3b\n  [x] Book room  :5\n\n3 items.\n"
+    );
+    let cut = run(&mut ws.command(&[
+        "items", "--prefix", "daily/", "--state", "open", "--limit", "1",
+    ]));
+    cut.assert_success();
+    assert!(
+        cut.stdout().ends_with("1 of 2 items shown.\n"),
+        "{}",
+        cut.stdout()
+    );
+
+    for (args, says) in [
+        (vec!["items", "--state", "todo"], "unknown state"),
+        (
+            vec!["items", "--since", "2026-02-30"],
+            "is not a calendar day",
+        ),
+        (vec!["items", "--anchor", "^t-7f3a"], "carries its caret"),
+        (vec!["items", "--limit", "0"], "at least 1"),
+    ] {
+        let refused = run(&mut ws.command(&args));
+        assert_eq!(refused.code(), 1, "{args:?}: {}", refused.stderr());
+        assert!(
+            refused.stderr().contains(says),
+            "{args:?}: {}",
+            refused.stderr()
+        );
+    }
+}

@@ -2833,3 +2833,190 @@ fn search_carries_the_rerank_object_and_refuses_a_bad_text_policy() {
     );
     server.finish();
 }
+
+/// Write a small daily layout into the server's vault: a dated daily note with a task, a subtask and a done task, and a
+/// second note in an archive folder. Returns the workspace string requests name.
+fn plant_tasks(server: &Server) -> String {
+    let daily = server.root.join("daily");
+    fs::create_dir_all(&daily).expect("test setup: daily dir");
+    fs::write(
+        daily.join("2026-11-28.md"),
+        "---\ndate: 2026-11-28\n---\n# Friday\n\n- [ ] Send offer ^t-7f3a\n  - [ ] Check prices ^t-7f3b\n- [x] Book room\n",
+    )
+    .expect("test setup: daily note");
+    let archive = server.root.join("archive");
+    fs::create_dir_all(&archive).expect("test setup: archive dir");
+    fs::write(archive.join("2026-01-05.md"), "- [ ] Old idea ^t-0ld1\n")
+        .expect("test setup: archived note");
+    server.root.display().to_string()
+}
+
+/// **The tasks a daily view needs, read back rather than re-parsed** (`docs/design-m3a-tasks-as-a-query.md`): anchor,
+/// nesting, the note's date and where it came from, newest first, with every filter narrowing the same list.
+#[test]
+fn items_list_reads_back_anchors_nesting_and_dates() {
+    let mut server = Server::new();
+    let workspace = plant_tasks(&server);
+    server.result("scan", json!({"workspace": workspace}));
+
+    let window = server.result(
+        "items.list",
+        json!({"workspace": workspace, "state": ["open"], "since": "2026-11-16", "prefix": "daily/"}),
+    );
+    assert_eq!(
+        key_names(&window),
+        vec!["indexed", "items", "total", "truncated"],
+        "{window}"
+    );
+    assert_eq!(window["indexed"], true);
+    assert_eq!(window["total"], 2, "{window}");
+    assert_eq!(window["truncated"], false);
+    let first = &window["items"][0];
+    assert_eq!(
+        key_names(first),
+        vec![
+            "anchor",
+            "date",
+            "date_source",
+            "depth",
+            "line",
+            "marker",
+            "parent_line",
+            "path",
+            "state",
+            "text",
+            "title"
+        ],
+        "{first}"
+    );
+    assert_eq!(
+        window["items"],
+        json!([
+            {"path": "daily/2026-11-28.md", "title": "Friday", "line": 6, "text": "Send offer", "state": "open",
+             "marker": "[ ]", "anchor": "t-7f3a", "depth": 0, "parent_line": null, "date": "2026-11-28",
+             "date_source": "frontmatter"},
+            {"path": "daily/2026-11-28.md", "title": "Friday", "line": 7, "text": "Check prices", "state": "open",
+             "marker": "[ ]", "anchor": "t-7f3b", "depth": 1, "parent_line": 6, "date": "2026-11-28",
+             "date_source": "frontmatter"},
+        ])
+    );
+
+    // One task wherever it was written, by its anchor; and the archive dropped by `exclude`.
+    let by_anchor = server.result(
+        "items.list",
+        json!({"workspace": workspace, "anchor": "t-0ld1"}),
+    );
+    assert_eq!(by_anchor["total"], 1, "{by_anchor}");
+    assert_eq!(
+        by_anchor["items"][0]["date_source"], "filename",
+        "{by_anchor}"
+    );
+    let excluded = server.result(
+        "items.list",
+        json!({"workspace": workspace, "anchor": "t-0ld1", "exclude": ["archive/"]}),
+    );
+    assert_eq!(excluded["total"], 0, "{excluded}");
+
+    // `until` bounds the other end, and `limit` cuts while `total` still counts.
+    let old = server.result(
+        "items.list",
+        json!({"workspace": workspace, "until": "2026-01-31", "prefix": "archive/"}),
+    );
+    assert_eq!(old["total"], 1, "{old}");
+    let cut = server.result(
+        "items.list",
+        json!({"workspace": workspace, "prefix": "daily/", "limit": 1}),
+    );
+    assert_eq!(cut["total"], 3, "{cut}");
+    assert_eq!(cut["truncated"], true, "{cut}");
+    assert_eq!(cut["items"].as_array().map(Vec::len), Some(1));
+    server.finish();
+}
+
+/// **`items.list` and `np items --json` are one document**, compared as values after a non-empty check.
+#[test]
+fn items_list_is_the_same_document_np_items_json_prints() {
+    let mut server = Server::new();
+    let workspace = plant_tasks(&server);
+    server.result("scan", json!({"workspace": workspace}));
+    let served = server.result(
+        "items.list",
+        json!({"workspace": workspace, "state": ["open", "done"], "prefix": "daily/"}),
+    );
+    let cli = Command::new(env!("CARGO_BIN_EXE_np"))
+        .args([
+            "items", "--json", "--state", "open", "--state", "done", "--prefix", "daily/",
+        ])
+        .arg(&server.root)
+        .env("XDG_DATA_HOME", server.data_dir())
+        .env("LOCALAPPDATA", server.data_dir())
+        .env("HOME", server._tmp.path())
+        .env("XDG_CONFIG_HOME", server._tmp.path().join("config"))
+        .env("APPDATA", server._tmp.path().join("config"))
+        .output()
+        .expect("run np items --json");
+    assert!(cli.status.success(), "the CLI refused: {cli:?}");
+    let printed: Value =
+        serde_json::from_slice(&cli.stdout).expect("the CLI's stdout is one JSON document");
+    assert_eq!(served["total"], 3, "nothing to compare: {served}");
+    assert_eq!(served, printed);
+    server.finish();
+}
+
+/// **A reader that creates nothing, and faults on a filter it cannot honour.** An unscanned workspace answers
+/// `indexed: false` without minting a database; a mistyped filter is `-32602`, because ignoring it would answer a
+/// different question.
+#[test]
+fn items_list_creates_nothing_and_refuses_a_filter_it_cannot_honour() {
+    let mut server = Server::new();
+    let workspace = server.root.display().to_string();
+    let data_dir = server.index_dir();
+    let before = listing_of(&data_dir);
+    let unscanned = server.result("items.list", json!({"workspace": workspace}));
+    assert_eq!(
+        unscanned,
+        json!({"indexed": false, "total": 0, "truncated": false, "items": []})
+    );
+    assert_eq!(
+        listing_of(&data_dir),
+        before,
+        "a reader created state in the data dir"
+    );
+
+    for (label, params) in [
+        (
+            "an unknown state",
+            json!({"workspace": workspace, "state": ["todo"]}),
+        ),
+        (
+            "a state that is not an array",
+            json!({"workspace": workspace, "state": "open"}),
+        ),
+        (
+            "a day the calendar lacks",
+            json!({"workspace": workspace, "since": "2026-02-30"}),
+        ),
+        (
+            "a day in the wrong shape",
+            json!({"workspace": workspace, "until": "30.11.2026"}),
+        ),
+        (
+            "an anchor with its caret",
+            json!({"workspace": workspace, "anchor": "^t-7f3a"}),
+        ),
+        ("a zero limit", json!({"workspace": workspace, "limit": 0})),
+        (
+            "a negative limit",
+            json!({"workspace": workspace, "limit": -1}),
+        ),
+        (
+            "a prefix that is not a string",
+            json!({"workspace": workspace, "prefix": 3}),
+        ),
+        ("no workspace", json!({"state": ["open"]})),
+    ] {
+        let response = server.request("items.list", params);
+        assert_eq!(response["error"]["code"], -32602, "{label}: {response}");
+    }
+    server.finish();
+}

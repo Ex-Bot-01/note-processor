@@ -174,8 +174,8 @@ These are the requests — one per line in, and exactly one response line back f
 {"jsonrpc":"2.0","id":2,"method":"search","params":{"workspace":"/vault","query":"moved hash"}}
 ```
 
-Ten methods — `initialize`, `search`, `scan`, `embed`, `models.list`, `links.list`, `embeddings.enable`, `embeddings.disable`,
-`status.get`, `shutdown` — with the workspace named in every request, so one server answers for several vaults. Four rules decide most
+Fourteen methods — among them `initialize`, `search`, `scan`, `embed`, `models.list`, `links.list`, `items.list`,
+`embeddings.enable`, `embeddings.disable`, `status.get` and `shutdown` (`initialize` lists them all) — with the workspace named in every request, so one server answers for several vaults. Four rules decide most
 client code:
 
 - **Every `result` is exactly the document `np <verb> --json` prints** — one builder behind both channels, compared value for value by
@@ -190,7 +190,8 @@ client code:
 
 `links.list` answers what the terminal never asks — **who links this note, and where is every dead target written?** — with both ends as
 display paths, the line each edge was written on, and unresolved targets named by the text a fix replaces. `params.rel` scopes it to one
-note; it is a reader that creates nothing and answers while an embed runs. Diagnostics stay off the
+note; it is a reader that creates nothing and answers while an embed runs. `items.list` (and `np items`) reads back every checkbox
+and status marker with its anchor, nesting and note date — the tasks a daily view needs, without a second markdown parser. Diagnostics stay off the
 protocol (`-v`, `NP_LOG`, `[log] file`), records carrying the id of the request that raised them. Methods, phases, fault codes, captured
 transcripts and a Python walkthrough: [`np serve` reference](docs/reference-serve.md).
 

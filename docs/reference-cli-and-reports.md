@@ -14,6 +14,8 @@ np search <workspace> <query> [--limit N] [--mode M] [--rerank | --no-rerank] [-
 np models install|fetch|hash|list …
 np embeddings enable <id> [--json]        # turn the embedding model on in config.toml; fetches nothing (#7)
 np embeddings disable [--json]            # provider = "none"; the model you chose stays in the file
+np items <workspace> [--state S]... [--since D] [--until D] [--prefix P] [--exclude P]... [--anchor A] [--limit N] [--json]
+                                          # the tasks the last scan stored, with anchor, nesting and date
 ```
 
 - **Order matters: scan, then embed.** Embedding works from the index. `scan` is idempotent and cheap on an unchanged tree.
@@ -349,6 +351,33 @@ What this does **not** do, each for a reason rather than by omission:
   separator it always was.
 - Widening does not make a hit score higher or reorder the list: `bm25()` scores the documents the index matched, and prefix hits
   are ranked by the same number as whole-word ones.
+
+### The tasks a vault carries: `np items`
+
+Every checkbox and status marker a scan finds is stored with its anchor, nesting and the date of its note
+([**M3a**](design-m3a-tasks-as-a-query.md)). `np items` prints them, grouped by note and indented by depth:
+
+```console
+$ np items vault --state open --since 2026-11-16
+projects/infra.md  (2026-11-30, mtime)
+  [ ] Renew certificate  :1
+
+daily/2026-11-28.md  (2026-11-28, frontmatter)
+  [ ] Send offer  :6  ^t-7f3a
+    [ ] Check prices  :7  ^t-7f3b
+
+3 items.
+```
+
+- **Each line** shows the box (`[ ]` open, `[x]` done, `[~]` paused), the text with marker and anchor cut out, the line number
+  after `:`, and the anchor when there is one.
+- **The date beside each note** is where the effective date came from: `frontmatter` (`date:`), `filename` (a stem starting with
+  `YYYY-MM-DD`), or `mtime` (the file's modification day in UTC, when the note names no date).
+- **`--json`** prints exactly what `items.list` answers over `np serve`; the keys are in the
+  [serve reference](reference-serve.md#reading-the-tasks).
+- **A workspace nobody has scanned** prints one sentence and exits 0, without creating an index.
+- **Exit 1** for an unknown `--state`, a `--since`/`--until` that is not a real `YYYY-MM-DD`, an anchor written with its caret,
+  or `--limit 0`.
 
 ### A consent answer has a door: `np embeddings enable|disable`
 
