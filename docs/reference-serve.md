@@ -14,6 +14,7 @@ added inside version 1 because they are opt-in and cannot surprise a client that
 - [Framing and lifecycle](#framing-and-lifecycle)
 - [Methods](#methods)
 - [Reading the link graph](#reading-the-link-graph)
+- [Reading the tasks](#reading-the-tasks)
 - [States travel as data, not as errors](#states-travel-as-data-not-as-errors)
 - [Fault codes](#fault-codes)
 - [Notifications](#notifications)
@@ -79,6 +80,7 @@ can talk to a server it cannot configure still deserves answers.
 | `embed` | `workspace` | the same report as `np embed --json` | `embed_report` | `-32602`; `-32000` (including a build without the inference feature) |
 | `models.list` | `workspace` | `{models, fetching, unclaimed, pinned, models_dir_error}` — installed-artifact rows, any fetch in flight, and what a fetch **would** cost before one starts | `listing_json`, the CLI's own builder | `-32602` |
 | [`links.list`](#reading-the-link-graph) | `workspace`, `rel?` | `{indexed, edges, unresolved}` — who links each note, and every dead target with the file and line it was written on | `links_json` | `-32602` on an empty or non-string `rel`; `-32000` when the workspace is not a directory |
+| [`items.list`](#reading-the-tasks) | `workspace`, `state?` (array of `open`\|`done`\|`paused`), `since?`, `until?` (`YYYY-MM-DD`), `prefix?`, `exclude?` (array), `anchor?`, `limit?` | `{indexed, total, truncated, items}` — the checkboxes and status markers of live notes, each with its anchor, nesting and effective date | `items_json`, the CLI's own builder | `-32602` on a mistyped parameter, an unknown state, a day the calendar does not have, an anchor written with its caret, or `limit: 0`; `-32000` when the workspace is not a directory |
 | [`embeddings.enable`](#turning-embeddings-on-or-off) | `model` | `{changed, provider, model, fetch, persisted_to}` — what the config file now says, and what a first `embed` would cost. **Fetches nothing** | `embeddings_document`, the CLI's own builder | `-32602` on a missing or non-string `model`, or an unknown key; `-32000` for an id this build does not pin, a build with no inference runtime (`local-model-not-built`), or a config that does not load today |
 | [`embeddings.disable`](#turning-embeddings-on-or-off) | none | the same document, with `fetch: null` and `provider: "none"` | `embeddings_document` | `-32000` only when the file cannot be written; `-32602` on any parameter |
 | `status.get` | `workspace` | `{last, fetch_markers, last_scan, running, queued, models_held}` — answered at once, even mid-request | its own builder | `-32602` |
@@ -150,6 +152,40 @@ It is a reader in the strong sense: no write lock, and **no database creation** 
 file before opening it, so a pane that polls cannot mint an index for every folder it hovers over. It answers while an
 embed holds the workspace. The identity rules a client may rely on, and why each was drawn where it was, are in
 [**F48**](design-f48-links-as-a-query.md).
+
+## Reading the tasks
+
+A scan records every checkbox and status marker it finds, with the item's **anchor** (`^t-` and 4–12 lowercase letters or
+digits at the end of the line, reported without the caret), its **depth** and its parent's **line**, and the **date** of the note
+it is in. **`items.list`** reads them back, so a client that builds a daily view never parses markdown itself
+([**M3a**](design-m3a-tasks-as-a-query.md)). The same document is printed by `np items <workspace> --json`.
+
+```json
+{"id":4,"jsonrpc":"2.0","result":{"indexed":true,"items":[{"anchor":"t-7f3a","date":"2026-11-28","date_source":"frontmatter","depth":0,"line":6,"marker":"[ ]","parent_line":null,"path":"daily/2026-11-28.md","state":"open","text":"Send offer","title":"Friday"},{"anchor":"t-7f3b","date":"2026-11-28","date_source":"frontmatter","depth":1,"line":7,"marker":"[ ]","parent_line":6,"path":"daily/2026-11-28.md","state":"open","text":"Check prices","title":"Friday"}],"total":2,"truncated":false}}
+```
+
+That answer came from `{"workspace": …, "state": ["open"], "since": "2026-11-16", "prefix": "daily/"}` over a vault whose daily
+note holds a task, its subtask and a ticked box, beside a cleaned copy under `processed/` that never appears.
+
+| Key | Meaning |
+|---|---|
+| `indexed` | `false` when nobody has scanned this workspace; then `items` is empty and that says nothing about what is open |
+| `total` | how many items matched, before `limit` cut anything |
+| `truncated` | whether `limit` cut the list |
+| `items[].path`, `title`, `line` | where the item is written, and the note's catalog title |
+| `items[].text` | the item with its marker and anchor cut out |
+| `items[].state`, `marker` | `open`, `done` or `paused`, and the marker that decided it (`[ ]`, `[x]`, or a configured word) |
+| `items[].anchor` | the anchor without its caret, or `null` |
+| `items[].depth`, `parent_line` | nesting by indentation (a tab is four columns); `parent_line` describes the note, so a filter that dropped a done parent leaves its open child pointing at a line the list does not hold |
+| `items[].date`, `date_source` | the effective date: the note's frontmatter `date:`, else a filename stem that starts with `YYYY-MM-DD`, else the file's modification day in UTC — `date_source` says which (`frontmatter`, `filename`, `mtime`) |
+
+**Order:** newest effective date first, then path, then line, so a parent always comes before its children. **Filters**
+combine: `state` keeps the listed states, `since` and `until` bound the effective date (both inclusive), `prefix` keeps paths that
+start with it, `exclude` drops paths that start with any of its entries, and `anchor` keeps one task wherever it was written.
+Two items carrying the same anchor are both listed; which one is current is the client's call. Cleaned copies never appear,
+because np does not walk `processed/`.
+
+It is a reader with `links.list`'s rules: no write lock, no database creation, and an answer while an embed holds the workspace.
 
 ## Turning embeddings on or off
 

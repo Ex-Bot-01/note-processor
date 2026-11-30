@@ -53,6 +53,12 @@ pub fn parse_day(text: &str) -> Option<(i64, u32, u32)> {
         .then_some((i64::from(year), month, day))
 }
 
+/// The UTC calendar day, as `YYYY-MM-DD`, that an instant `seconds` after the Unix epoch falls on.
+pub(crate) fn day_of_epoch_secs(seconds: i64) -> String {
+    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +88,17 @@ mod tests {
         ] {
             assert_eq!(parse_day(refused), None, "{refused:?} is not a day");
         }
+    }
+
+    #[test]
+    fn an_instant_names_its_utc_day() {
+        assert_eq!(day_of_epoch_secs(0), "1970-01-01");
+        assert_eq!(
+            day_of_epoch_secs(86_399),
+            "1970-01-01",
+            "the last second of a day"
+        );
+        assert_eq!(day_of_epoch_secs(1_763_124_715), "2025-11-14");
+        assert_eq!(day_of_epoch_secs(-1), "1969-12-31", "before the epoch");
     }
 }

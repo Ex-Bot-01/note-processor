@@ -10,7 +10,9 @@ The daily loop's client has to answer five questions:
 2. Which tasks are subtasks of which?
 3. Which task is the one carried from yesterday?
 4. Which tasks were written in the last two weeks?
-5. Which tasks live in the cleaned copies, so they can be skipped?
+5. Which tasks live in folders the daily view should skip, such as an archive?
+
+The cleaned copies are not one of them: np never walks `processed/`, so a cleaned copy can never list a task twice.
 
 np already finds every checklist item and status marker during a scan (`crates/np-core/src/items.rs`). But it throws
 away the indentation, it does not read an anchor, it has no date for a note, and it offers no way to read the rows
@@ -73,7 +75,7 @@ A read-only query over the items of live notes (`files.state = 'ok'`).
 | `state` | array of `open`/`done`/`paused` | default: all three |
 | `since`, `until` | `YYYY-MM-DD` | inclusive bounds on the item's **effective date** |
 | `prefix` | string | only paths starting with these characters, for example `daily/` |
-| `exclude` | array of strings | drop paths starting with any of these, for example `processed/` |
+| `exclude` | array of strings | drop paths starting with any of these, for example `archive/` |
 | `anchor` | string | only items with exactly this anchor, written without the caret |
 | `limit` | integer ≥ 1 | cut the list after this many rows; `truncated` says it happened |
 

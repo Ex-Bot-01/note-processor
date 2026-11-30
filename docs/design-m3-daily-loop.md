@@ -80,7 +80,8 @@ date: 2026-11-30
    - the open, anchored tasks of the **last day that exists**: np `items.list` with `state: open`, sorted by date;
    - the pending list that the last review left.
 2. **The start page "Today".** It shows the fence's tasks with their subtasks. A collapsed "Also open" list shows open
-   checkboxes from the rolling window: `items.list` with `since` set to today minus the window, excluding `processed/`.
+   checkboxes from the rolling window: `items.list` with `since` set to today minus the window. Cleaned copies never
+   appear, because np does not walk `processed/`.
    Ticking is an editor write into the source line. Jott first checks that the line still matches what np reported.
 3. **Write.** "New note" creates a dated note with the date heading already in it.
 4. **"Finish day".** Jott collects the day's files, the ticks and the open tasks, and calls the LLM. It gets back

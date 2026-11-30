@@ -55,6 +55,9 @@ pub const METHODS: &[&str] = &[
     // terminal does not ask. It was added inside protocol 1: an added method is a compatible change, and a client
     // that wants to know whether this build has it reads this array — which is the same way `status.get` shipped.
     "links.list",
+    // The tasks the notes carry, for a client's daily view (`docs/design-m3a-tasks-as-a-query.md`). A reader like `links.list`,
+    // added inside protocol 1 for the same reason.
+    "items.list",
     // The door a consent answer needs. Added inside protocol 1 for the same reason `links.list` was —
     // an added method is a compatible change, and a client that must know whether this build can act on *yes* reads this array
     // rather than comparing version strings.
@@ -387,6 +390,7 @@ fn dispatch(
         "embed" => embed(params, request, ch),
         "models.list" => models_list(params),
         "links.list" => links_list(params),
+        "items.list" => items_list(params),
         "embeddings.enable" => embeddings_enable(params),
         "embeddings.disable" => embeddings_disable(params),
 
@@ -1071,6 +1075,67 @@ fn links_list(params: &Value) -> Result<Value, ServeError> {
     };
     let listing = np_core::links::listing(&db, scope).map_err(refused)?;
     Ok(crate::commands::models::links_json(&listing, indexed))
+}
+
+/// `items.list`: the tasks a workspace's notes carry, filtered — the document `np items --json` prints.
+///
+/// A reader under `links.list`'s rules: no lock, nothing created, `indexed: false` for a workspace nobody has scanned.
+/// Every parameter is optional except `workspace`, and every one that is present must be the type it names: a mistyped
+/// filter is a fault, because answering with the filter silently ignored is a start page full of the wrong tasks.
+fn items_list(params: &Value) -> Result<Value, ServeError> {
+    let workspace = workspace_of(params)?;
+    let text = |key: &str| -> Result<Option<String>, ServeError> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.clone())),
+            Some(other) => Err(ServeError::fault(
+                Fault::INVALID_PARAMS,
+                format!("`{key}` needs a string, not {other}"),
+            )),
+        }
+    };
+    let texts = |key: &str| -> Result<Vec<String>, ServeError> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(values)) => values
+                .iter()
+                .map(|value| match value {
+                    Value::String(text) => Ok(text.clone()),
+                    other => Err(ServeError::fault(
+                        Fault::INVALID_PARAMS,
+                        format!("`{key}` needs an array of strings, and {other} is not one"),
+                    )),
+                })
+                .collect(),
+            Some(other) => Err(ServeError::fault(
+                Fault::INVALID_PARAMS,
+                format!("`{key}` needs an array of strings, not {other}"),
+            )),
+        }
+    };
+    let limit = match params.get("limit") {
+        None | Some(Value::Null) => None,
+        Some(value) => match value.as_u64().and_then(|n| usize::try_from(n).ok()) {
+            Some(n) => Some(n),
+            None => {
+                return Err(ServeError::fault(
+                    Fault::INVALID_PARAMS,
+                    format!("`limit` needs a whole number of at least 1, not {value}"),
+                ))
+            }
+        },
+    };
+    let query = crate::commands::items::build_query(
+        &texts("state")?,
+        text("since")?,
+        text("until")?,
+        text("prefix")?,
+        texts("exclude")?,
+        text("anchor")?,
+        limit,
+    )
+    .map_err(|message| ServeError::fault(Fault::INVALID_PARAMS, message))?;
+    crate::commands::items::items_document(&workspace, &query).map_err(refused)
 }
 
 /// A JSON-RPC error object. Kept in one place so the envelope shape cannot vary by fault kind.

@@ -179,6 +179,39 @@ enum Command {
         #[arg(long, short = 'y')]
         yes: bool,
     },
+    /// List the tasks a workspace's notes carry: checkboxes and status markers, with their anchor, nesting and date.
+    ///
+    /// A reader, like `links.list`: it prints what the last scan stored and changes nothing. A workspace nobody has scanned
+    /// says so and exits 0 rather than creating an index. The document under `--json` is exactly what `items.list` answers
+    /// over `np serve` (`docs/design-m3a-tasks-as-a-query.md`).
+    Items {
+        /// Workspace root whose index to read.
+        workspace: PathBuf,
+        /// Only items in this state: `open`, `done` or `paused`. Repeat it for several; absent means all three.
+        #[arg(long)]
+        state: Vec<String>,
+        /// Only items whose effective date (the note's date, else its file's modification day in UTC) is this day or later.
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        since: Option<String>,
+        /// Only items whose effective date is this day or earlier.
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        until: Option<String>,
+        /// Only notes whose path starts with these characters, for example `daily/`.
+        #[arg(long)]
+        prefix: Option<String>,
+        /// Leave out notes whose path starts with this, for example `processed/`. Repeat it for several.
+        #[arg(long)]
+        exclude: Vec<String>,
+        /// Only items carrying this anchor, written without its caret: `t-7f3a`.
+        #[arg(long)]
+        anchor: Option<String>,
+        /// Print at most this many items; the summary says how many matched.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Print the document as JSON instead of one block per note.
+        #[arg(long)]
+        json: bool,
+    },
     /// Install and inspect the model artifacts of one workspace.
     Models {
         #[command(subcommand)]
@@ -215,6 +248,7 @@ fn main() -> ExitCode {
         Command::Setup { .. } => "setup",
         Command::Serve => "serve",
         Command::Search { .. } => "search",
+        Command::Items { .. } => "items",
         Command::Embeddings { .. } => "embeddings",
         Command::Models { .. } => "models",
     };
@@ -279,6 +313,19 @@ fn main() -> ExitCode {
             rerank_text,
             json,
         ),
+        Command::Items {
+            workspace,
+            state,
+            since,
+            until,
+            prefix,
+            exclude,
+            anchor,
+            limit,
+            json,
+        } => commands::items::build_query(&state, since, until, prefix, exclude, anchor, limit)
+            .map_err(Into::into)
+            .and_then(|query| commands::items::items_run(&workspace, &query, json)),
         Command::Embeddings { command } => match command {
             EmbeddingsCommand::Enable { id, json } => commands::embeddings::embeddings_run(
                 np_core::config_write::EmbeddingsTarget::On { model: &id },

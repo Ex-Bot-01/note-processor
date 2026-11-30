@@ -55,6 +55,17 @@ impl ItemState {
             ItemState::Paused => "paused",
         }
     }
+
+    /// The state an `items.state` spelling names, or nothing for any other string — the inverse of
+    /// [`ItemState::as_str`], so a reader filtering by state accepts exactly the schema's domain.
+    pub fn parse(text: &str) -> Option<ItemState> {
+        match text {
+            "open" => Some(ItemState::Open),
+            "done" => Some(ItemState::Done),
+            "paused" => Some(ItemState::Paused),
+            _ => None,
+        }
+    }
 }
 
 /// One line that carries a status, before anything knows which item it belongs to.

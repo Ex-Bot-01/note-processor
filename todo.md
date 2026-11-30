@@ -36,7 +36,8 @@ unresolved.
   identical down to the cosines. Notes: `release-notes/v0.4.0.md`, `v0.5.0.md`, `v0.5.1.md`, `v0.6.0.md`, `v0.6.1.md`.
 * **The second job is split, by ruling (ADR 0011, option A).** np stays the index and never writes a note file; the
   client (Jott) builds the daily loop — daily files, the task fence, carry-over, the LLM cleanup — as designed in
-  `docs/design-m3-daily-loop.md`. np's part is tasks as a query: `docs/design-m3a-tasks-as-a-query.md`.
+  `docs/design-m3-daily-loop.md`. np's part is tasks as a query (`docs/design-m3a-tasks-as-a-query.md`), built for
+  `v0.9.0`: items carry anchor, depth and parent, notes carry a date, and `items.list` / `np items` read them back.
 * **Grading.** `.github/scripts/gates.sh` is the evidence a claim is made on; hosted CI runs Linux on `main` and the rest
   nightly, per pull request or on dispatch (`docs/developing.md`). Local green is not closure of a CI-graded claim.
 
@@ -82,8 +83,8 @@ unresolved.
 
 ## Next three actions
 
-1. Rule on the `.txt` design named above (it gates code), and ship np's half of the daily loop: items with structure, note
-   dates and `items.list` (`docs/design-m3a-tasks-as-a-query.md`).
+1. Rule on the `.txt` design named above (it gates code), and tag `v0.9.0` (`release-notes/v0.9.0.md`) so the client can
+   pin the release that carries `items.list`.
 2. Pay the chunks-owed count in the scan report: it is the one number in `np embed`'s story that a person cannot ask for
    today. The definition is in the M2a backlog; the field, and what "owed" means once a chunker bump retires vectors, are not.
 3. Settle F25 one way or the other, since both fixes touch goldens and neither should be chosen by whoever happens to be

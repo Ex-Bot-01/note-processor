@@ -27,6 +27,7 @@ pub mod embed_run;
 pub mod fetch;
 pub mod hash;
 pub mod index_names;
+pub mod item_listing;
 pub mod items;
 // The log-level vocabulary behind `[embeddings] log_level`: names, gate and precedence, deliberately ungated so a build with no
 // runtime still parses the same config as one with it. Installing anything is `local_model`'s business, not this file's.
