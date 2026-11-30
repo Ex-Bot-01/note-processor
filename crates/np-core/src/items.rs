@@ -75,7 +75,7 @@ pub struct ItemCandidate {
     /// line's own casing). A checkbox records its canonical form, `[ ]` or `[x]`, because a box comes
     /// from this module's rule rather than from config.
     pub marker: String,
-    /// The item's anchor without its caret (`t-7f3a`), or nothing. See [`split_anchor`] for the one
+    /// The item's anchor without its caret (`t-7f3a`), or nothing. See `split_anchor` (private) for the one
     /// spelling that counts; ADR 0006 merges item identity on this and on nothing fuzzier.
     pub anchor: Option<String>,
     /// How many still-open items this one is nested under: 0 at the top of a list.

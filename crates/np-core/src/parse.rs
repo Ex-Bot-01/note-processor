@@ -124,7 +124,7 @@ pub struct NoteDoc {
     /// the same raw text. Unlike the three fields above it this includes the frontmatter block:
     /// a wikilink written in `related:` is prose the author meant.
     pub links: Vec<RawLink>,
-    /// The day this note is about, `YYYY-MM-DD`, and where that came from — see [`note_date`].
+    /// The day this note is about, `YYYY-MM-DD`, and where that came from — see `note_date` (private).
     pub date: Option<(String, DateSource)>,
 }
 
