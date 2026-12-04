@@ -216,8 +216,8 @@ impl ArtifactCheck {
 /// become different sentences in the catalog's durable-record line, and one of them is not an error at
 /// all.
 ///
-/// The taxonomy grew from four variants to nine as the failure classes a local runtime needs typed *before*
-/// it exists were named. ("Four things and no fifth" described an earlier seam, not this one.)
+/// The taxonomy grew from four variants as failure classes were named: first the ones a local runtime needs typed *before*
+/// it exists, then the `Endpoint*` five for an HTTP provider. ("Four things and no fifth" described an earlier seam, not this one.)
 /// Two rules bind every variant, old and new:
 ///
 /// - **input-free**: none formats note text into its message. A vault is private and an error log outlives
