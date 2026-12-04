@@ -296,7 +296,7 @@ alert written against those rows would have silently missed every disconnected `
 | `no-vectors`               | warn    | `np_core::search`                   | the model id searched for, or `the semantic half` when none is named            |
 | `not-markdown`             | debug   | `np_core::scan`                     | the file that was not markdown                                                  |
 | `not-produced`             | error   | `np_core::embed`                    | the model id the run embedded for, or `the configured model` when none is named |
-| `offline`                  | warn    | `np_core::embed`, `np_core::search` | the model id whose fetch found nothing                                          |
+| `offline`                  | warn    | `np_core::embed`, `np_core::search` | the model id whose fetch found nothing; search: also the endpoint id whose server was down |
 | `prefix-drift`             | warn    | `np_core::embed`                    | the model id stored under a prefix this build does not declare                   |
 | `provider-disabled`        | warn    | `np_core::embed`, `np_core::search` | embed: the key that is empty; search: the model id that had no provider          |
 | `rerank-artifact-missing`  | warn    | `np_core::search`                   | — (the message names the reranker id and the commands that place its bytes)        |
@@ -321,7 +321,9 @@ Three of these need a word of explanation:
 
 * **`offline` versus `fetch-offline`.** Diagnostics say `offline`. The *result document* keeps its published
   `note: "fetch-offline"` (`docs/reference-serve.md`), because that string is frozen output some client already matches
-  on. One state, two vocabularies, mapped in one place (`RankNote::diag_rule`).
+  on. One state, two vocabularies, mapped in one place (`RankNote::diag_rule`). An `openai-compatible` endpoint that is down
+  (**F53**) is the same outage from the other network caller: the document says `reason: "endpoint-unreachable"` and the
+  diagnostic says `offline`, so one alert covers both.
 * **`unchanged-content` is `trace`, not `debug`.** A warm vault produces it for nearly every file, and a level meant to
   explain a summary would spend itself on the healthy case. The scan summary still counts skipped files on stdout; this
   token is for the run where you need to know which ones and why.

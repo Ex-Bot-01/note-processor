@@ -74,6 +74,12 @@ struct Server {
 
 impl Server {
     fn new() -> Self {
+        Self::with_env(&[])
+    }
+
+    /// A server whose environment also carries `extra` — how a case hands `np serve` an `NP_EMBED_BASE_URL`, the way whoever
+    /// starts the server would.
+    fn with_env(extra: &[(&str, &str)]) -> Self {
         let tmp = tempfile::tempdir().expect("test setup: tempdir");
         let root = tmp.path().join("vault");
         copy_tree(&corpus(), &root);
@@ -89,6 +95,9 @@ impl Server {
             .env("APPDATA", &config_dir)
             .env_remove("NP_MODELS_BASE_URL")
             .env_remove("NP_NO_AUTO_FETCH")
+            .env_remove("NP_EMBED_BASE_URL")
+            .env_remove("NP_EMBED_API_KEY")
+            .envs(extra.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -3019,4 +3028,140 @@ fn items_list_creates_nothing_and_refuses_a_filter_it_cannot_honour() {
         assert_eq!(response["error"]["code"], -32602, "{label}: {response}");
     }
     server.finish();
+}
+
+/// **F53 over the pipe**: a client asks for the endpoint provider through `embeddings.enable`, and the address stays in the
+/// server's environment. The base URL below points at a port nothing listens on; none of these methods contacts it.
+#[cfg(feature = "fetch")]
+#[test]
+fn embeddings_enable_writes_an_endpoint_config_and_never_the_address() {
+    let mut server = Server::with_env(&[("NP_EMBED_BASE_URL", "http://127.0.0.1:9/v1")]);
+    server.result("initialize", json!({"notifications": true}));
+
+    let enabled = server.result(
+        "embeddings.enable",
+        json!({"provider": "openai-compatible", "model": "Org/Embed", "dim": 8, "prefix_query": "q: "}),
+    );
+    assert_eq!(
+        key_names(&enabled),
+        vec![
+            "changed",
+            "endpoint",
+            "fetch",
+            "model",
+            "persisted_to",
+            "provider"
+        ],
+        "the endpoint adds one key and keeps every other: {enabled}"
+    );
+    assert_eq!(enabled["provider"], "openai-compatible");
+    assert_eq!(enabled["model"], "Org/Embed");
+    assert!(enabled["fetch"].is_null(), "nothing to download: {enabled}");
+    assert_eq!(
+        enabled["changed"],
+        json!([
+            "embeddings.provider",
+            "embeddings.model",
+            "embeddings.dim",
+            "embeddings.prefix_query"
+        ])
+    );
+    assert_eq!(enabled["endpoint"]["base_url_set"], json!(true));
+    assert_eq!(enabled["endpoint"]["api_key_set"], json!(false));
+    assert_eq!(enabled["endpoint"]["dim"], json!(8));
+    let model_id = enabled["endpoint"]["model_id"]
+        .as_str()
+        .expect("a derived id")
+        .to_string();
+    assert!(
+        model_id.starts_with(np_core::endpoint::ID_PREFIX),
+        "{model_id}"
+    );
+
+    let path = std::path::PathBuf::from(enabled["persisted_to"].as_str().expect("a path is named"));
+    let text = std::fs::read_to_string(&path).expect("the file np names exists");
+    assert!(text.contains("provider = \"openai-compatible\""), "{text}");
+    assert!(text.contains("dim = 8"), "{text}");
+    assert!(
+        !text.contains("127.0.0.1") && !text.contains("NP_EMBED"),
+        "the address never reaches the file: {text}"
+    );
+
+    let workspace = server.root.display().to_string();
+    let status = server.result("status.get", json!({"workspace": workspace}));
+    let listing = server.result("models.list", json!({"workspace": workspace}));
+    for (method, document) in [("status.get", &status), ("models.list", &listing)] {
+        let provider = &document["embedding_provider"];
+        assert_eq!(
+            provider["provider"], "openai-compatible",
+            "{method}: {document}"
+        );
+        assert_eq!(provider["model"], "Org/Embed", "{method}");
+        assert_eq!(provider["dim"], json!(8), "{method}");
+        assert_eq!(provider["model_id"], model_id.as_str(), "{method}");
+        assert_eq!(provider["base_url_set"], json!(true), "{method}");
+        assert_eq!(provider["api_key_set"], json!(false), "{method}");
+        assert!(
+            !document.to_string().contains("127.0.0.1:9"),
+            "{method} reports whether the address is set, never the address: {document}"
+        );
+    }
+}
+
+#[test]
+fn embeddings_enable_refuses_endpoint_params_that_mean_nothing() {
+    let mut server = Server::new();
+    server.result("initialize", json!({"notifications": true}));
+    for (params, needle) in [
+        (
+            json!({"provider": "openai-compatible", "model": "m"}),
+            "dim",
+        ),
+        (
+            json!({"provider": "openai-compatible", "model": "m", "dim": 0}),
+            "dim",
+        ),
+        (
+            json!({"provider": "openai-compatible", "model": "m", "dim": "8"}),
+            "dim",
+        ),
+        (
+            json!({"provider": "local-model", "model": a_pinned_id(), "dim": 8}),
+            "openai-compatible",
+        ),
+        (json!({"provider": "elsewhere", "model": "m"}), "elsewhere"),
+        (
+            json!({"provider": "openai-compatible", "model": "m", "dim": 8, "base_url": "http://h"}),
+            "base_url",
+        ),
+        (
+            json!({"provider": "openai-compatible", "model": "m", "dim": 8, "api_key": "k"}),
+            "api_key",
+        ),
+    ] {
+        let response = server.request("embeddings.enable", params.clone());
+        let fault = &response["error"];
+        assert_eq!(fault["code"], -32602, "{params}: {response}");
+        assert!(
+            fault["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(needle),
+            "the refusal names the caller's own mistake ({needle}): {fault}"
+        );
+    }
+}
+
+#[test]
+fn status_get_names_the_default_provider_without_endpoint_keys() {
+    let mut server = Server::new();
+    let workspace = server.root.display().to_string();
+    let status = server.result("status.get", json!({"workspace": workspace}));
+    let provider = &status["embedding_provider"];
+    assert_eq!(provider["provider"], "none", "{status}");
+    assert!(provider["model_id"].is_null(), "{status}");
+    assert!(
+        provider.get("base_url_set").is_none(),
+        "endpoint keys appear only for the endpoint: {status}"
+    );
 }

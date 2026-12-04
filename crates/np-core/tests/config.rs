@@ -1467,30 +1467,64 @@ fn local_model_with_an_uninstallable_id_is_refused_naming_the_id_and_the_rule() 
 }
 
 #[test]
-fn openai_compatible_still_parses_and_refuses_at_load_naming_what_changed() {
-    // §10's decision, fenced: the variant stays so an existing file is not told it is malformed, and the
-    // refusal is ours so it can say what went away and what to write instead. The F17 precedent is exactly this
-    // shape — `ConfigError::Parse` passes serde's text through verbatim, which would accuse valid TOML.
-    let (_path, err) = embeddings_refusal("[embeddings]\nprovider = \"openai-compatible\"\n");
-    let message = err.to_string();
-    assert!(
-        message.contains("openai-compatible"),
-        "the refusal must name the spelling it refused, or it cannot be matched to the file: {message}"
+fn openai_compatible_loads_with_a_model_and_a_width() {
+    let _env = hold_env();
+    // ADR 0012: the spelling that used to be refused now loads, with the server's own model name (uppercase and `/` are
+    // ordinary there) and the two optional prefixes.
+    let tmp = TempDir::new().expect("test setup: tempdir");
+    let path = write_config_with_data_dir(
+        tmp.path(),
+        "[embeddings]\nprovider = \"openai-compatible\"\nmodel = \"Org/Embed-Model\"\ndim = 1024\n\
+         prefix_doc = \"passage: \"\nprefix_query = \"query: \"\n",
     );
-    assert!(
-        message.contains("local") && message.contains("local-model"),
-        "what changed (embeddings are local) and what to write instead, both in one sentence: {message}"
-    );
-    let ConfigError::Io(io_err) = &err else {
-        panic!(
-            "a valid file must be refused by our rule, not by serde's unknown-variant text: {err:?}"
-        );
-    };
-    assert_eq!(io_err.kind(), std::io::ErrorKind::InvalidData);
+    let cfg =
+        Config::load(Some(&path)).unwrap_or_else(|err| panic!("an endpoint config loads: {err}"));
+    assert_eq!(cfg.embeddings.provider, EmbeddingProvider::OpenAiCompatible);
+    assert_eq!(cfg.embeddings.model.as_deref(), Some("Org/Embed-Model"));
+    assert_eq!(cfg.embeddings.dim, Some(1024));
+    assert_eq!(cfg.embeddings.prefix_doc, "passage: ");
+    assert_eq!(cfg.embeddings.prefix_query, "query: ");
 
-    // Mutations this catches: deleting the variant (serde's `Parse` then answers a well-formed file and this
-    // test fails on the `Io` match), and serving the spelling anyway — which the panic inside
-    // `embeddings_refusal` reports, loaded provider and all.
+    // Absent prefixes are empty, and a file that predates them still means what it meant.
+    let path = write_config_with_data_dir(tmp.path(), "[embeddings]\nprovider = \"none\"\n");
+    let cfg = Config::load(Some(&path)).expect("the default provider loads");
+    assert_eq!(
+        (
+            cfg.embeddings.prefix_doc.as_str(),
+            cfg.embeddings.prefix_query.as_str()
+        ),
+        ("", "")
+    );
+}
+
+#[test]
+fn openai_compatible_refuses_without_a_model_or_a_width() {
+    let _env = hold_env();
+    for (body, key) in [
+        (
+            "[embeddings]\nprovider = \"openai-compatible\"\ndim = 8\n",
+            "embeddings.model",
+        ),
+        (
+            "[embeddings]\nprovider = \"openai-compatible\"\nmodel = \"m\"\n",
+            "embeddings.dim",
+        ),
+        (
+            "[embeddings]\nprovider = \"openai-compatible\"\nmodel = \"  \"\ndim = 8\n",
+            "embeddings.model",
+        ),
+    ] {
+        let (_path, err) = embeddings_refusal(body);
+        let message = err.to_string();
+        assert!(
+            message.contains(key),
+            "the refusal names the key to set ({key}): {message}"
+        );
+        let ConfigError::Io(io_err) = &err else {
+            panic!("a valid file must be refused by our rule, not by serde: {err:?}");
+        };
+        assert_eq!(io_err.kind(), std::io::ErrorKind::InvalidData);
+    }
 }
 
 #[test]

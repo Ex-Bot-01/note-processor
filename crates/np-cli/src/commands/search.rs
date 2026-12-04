@@ -255,8 +255,20 @@ pub(crate) fn search_run(
                     if progress.cancelled() {
                         return Err(Box::new(search::SearchError::Cancelled));
                     }
-                    vector = Some(provider.embed_query(query)?.to_bytes());
-                    query_threads = query_workers;
+                    match provider.embed_query(query) {
+                        Ok(embedded) => {
+                            vector = Some(embedded.to_bytes());
+                            query_threads = query_workers;
+                        }
+                        // An endpoint that is down is hybrid's offline state, answered from keywords like a fetch that met
+                        // no network. A wrong key or a malformed answer is not an outage and still refuses, so a setup
+                        // mistake never hides behind a keyword list; semantic refuses on every failure, as it always has.
+                        Err(err) if hybrid && err.endpoint_down() => {
+                            offline = true;
+                            note = Some(search::RankNote::EndpointUnreachable);
+                        }
+                        Err(err) => return Err(err.into()),
+                    }
                 } else {
                     // Hybrid with nothing embedded yet. The provider resolved — and may have just arrived on disk — but a model
                     // sitting in a cache writes no vectors by itself, so say which of the two states this is: "run `np embed`" means

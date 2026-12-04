@@ -26,7 +26,10 @@ local-model = []
 # Image embedding through llama.cpp's `mtmd`. The implication says there is no vision code in a build with no runtime to
 # attach it to; saying so is not enforcing it, and nothing here pretends otherwise.
 vision = ["local-model"]
-fetch = ["dep:ureq"]
+# `fetch` is the one network knob: it carries both the artifact fetch and the endpoint embedding provider
+# (`docs/adr/0012-embeddings-may-come-from-an-endpoint.md`), so a build that opted out of the network opted out of both. The
+# provider needs JSON on the wire, hence `serde_json` here rather than only among the dev-dependencies.
+fetch = ["dep:ureq", "dep:serde_json"]
 
 [dependencies]
 regex = { workspace = true }
@@ -39,9 +42,11 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 toml = { workspace = true }
 unicode-width = { workspace = true }
-# The only network client in the workspace, and it is reachable from one module (`fetch::http`). `scan` has no
-# path to it, which `tests/embed.rs`'s zero-sized-provider fence and the CLI's command table both keep true.
+# The only network client in the workspace, reachable from two modules: `fetch` (artifact downloads) and `endpoint` (the
+# `openai-compatible` embedding provider). `scan` has no path to either, which `tests/embed.rs`'s zero-sized-provider fence
+# and the CLI's command table both keep true.
 ureq = { version = "2", optional = true, default-features = false, features = ["tls"] }
+serde_json = { workspace = true, optional = true }
 walkdir = { workspace = true }
 
 [dev-dependencies]

@@ -124,8 +124,12 @@ pub(crate) fn embed_report(
     // `errors 1` — the report-integrity arm, quoting a per-batch error, after the corpus had been read. This build now
     // refuses before any of that, naming the feature and the two ways forward. A `local-model` build keeps the original
     // mapping untouched — there, "the bytes would not load" genuinely *is* arm (iv), and its own test says so.
+    // An endpoint provider needs no runtime, so in this build shape it is the one `Ready` that is handed to the run as is.
+    #[cfg(not(feature = "local-model"))]
+    let endpoint = cfg.embeddings.provider == EmbeddingProvider::OpenAiCompatible;
     #[cfg(not(feature = "local-model"))]
     let resolution = match &mut state {
+        ProviderState::Ready(embedder) if endpoint => Resolution::Provider(embedder.as_mut()),
         ProviderState::Ready(_) => Resolution::RuntimeNotBuilt {
             id: cfg.embeddings.model.clone().unwrap_or_default(),
         },
@@ -455,11 +459,7 @@ pub(crate) fn embed_provider(
         // The default. Nothing is built, nothing is contacted, and the report says *configuration disabled*
         // rather than a fault.
         EmbeddingProvider::None => Ok(placeholder(NoProvider::ConfigDisabled)),
-        EmbeddingProvider::OpenAiCompatible => {
-            // Unreachable through `Config::load`, which refuses this variant by name; kept as a refusal rather
-            // than a fallthrough into the local branch, because dialling out is not what this build does.
-            Err("embeddings.provider = \"openai-compatible\" names an endpoint provider this build cannot serve".into())
-        }
+        EmbeddingProvider::OpenAiCompatible => endpoint_provider(cfg),
         EmbeddingProvider::LocalModel => {
             let Some(id) = cfg.embeddings.model.as_deref() else {
                 // Defensive: `Config::load` refuses this combination, so argv cannot produce it. See the function's note.
@@ -684,6 +684,40 @@ pub(crate) fn embed_provider(
             }
         }
     }
+}
+
+/// The `openai-compatible` provider, built from `[embeddings]` and the two `NP_EMBED_*` variables.
+///
+/// No row, no artifact, no fetch: the server holds the model, so the only states are "a provider" and a refusal. A missing or
+/// unusable `NP_EMBED_BASE_URL` refuses here — at exit 1 for `np embed` and for every search mode — because it is a setup
+/// mistake a person must fix, and degrading to keywords would hide it. A server that is merely down is a different fact,
+/// met later when a request fails, and search degrades on that one.
+#[cfg(feature = "fetch")]
+fn endpoint_provider(cfg: &Config) -> Result<Resolved, Box<dyn Error>> {
+    let Some(spec) = np_core::endpoint::EndpointSpec::from_config(&cfg.embeddings) else {
+        // Defensive: `Config::load` refuses an endpoint without a model or a width, so argv cannot produce this.
+        return Ok(placeholder(NoProvider::ModelUnnamed));
+    };
+    let embedder = np_core::endpoint::EndpointEmbedder::from_env(spec)?;
+    Ok(Resolved {
+        state: ProviderState::Ready(Box::new(embedder)),
+        artifact_check: None,
+        workers: None,
+        query_workers: None,
+        fetched: None,
+        fetch_declined: false,
+    })
+}
+
+/// A build without the HTTP client cannot call an endpoint, and says which feature it lacks rather than pretending the
+/// configuration is wrong.
+#[cfg(not(feature = "fetch"))]
+fn endpoint_provider(_cfg: &Config) -> Result<Resolved, Box<dyn Error>> {
+    Err(
+        "embeddings.provider = \"openai-compatible\" needs an HTTP client, and this binary was built without the `fetch` \
+         feature; rebuild with the default features, or search by keyword (`np search --mode keyword`)"
+            .into(),
+    )
 }
 
 /// The human-readable form of an embed report: the arm first, then the six counts, then the verification caveat.

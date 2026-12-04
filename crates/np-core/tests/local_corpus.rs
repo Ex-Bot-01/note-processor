@@ -167,6 +167,8 @@ mod corpus {
                     threads: np_core::config::ThreadCount::Auto,
                     query_threads: np_core::config::ThreadCount::Auto,
                     log_level: None,
+                    prefix_doc: String::new(),
+                    prefix_query: String::new(),
                 },
                 ..Config::default()
             }

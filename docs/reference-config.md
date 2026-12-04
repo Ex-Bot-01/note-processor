@@ -19,7 +19,7 @@ The table below was checked against the structs on 2026-11-09 rather than copied
 `deny_unknown_fields` (**F35**), so `Config`, `CatalogConfig`, `MarkerConfig`, `EmbeddingsConfig`, `ModelsConfig`, `SearchConfig` and `LogConfig` in
 `crates/np-core/src/config.rs` *are* the key list — a key not in them cannot be written at all. That audit added two rows this table had
 lost: top-level `data_dir`, and `models.auto_fetch`, which is one of the three kill switches the README names while omitting the key that
-holds it. The count moves whenever a feature adds a key, so it is read off those structs rather than remembered: **22** leaf keys in total,
+holds it. The count moves whenever a feature adds a key, so it is read off those structs rather than remembered: **24** leaf keys in total,
 beside the six section headers.
 
 | Key | Default | What it does |
@@ -27,9 +27,11 @@ beside the six section headers.
 | `data_dir` (top level) | the OS data directory | Where indexes and artifacts live: `$XDG_DATA_HOME` else `$HOME/.local/share`; Windows `%LOCALAPPDATA%\note-processor`. An explicit value is an instruction, not a location the program moved, so F37's read-fallback never second-guesses it. `legacy_data_dir` sits beside it in the struct but is `#[serde(skip)]`: a diagnostic for stderr, never a key you write |
 | `catalog.max_entries_per_file` | `600` | Entry budget for one catalog file before it shards |
 | `catalog.continuation_indent` | `2` | Indent for wrapped continuation lines |
-| `embeddings.provider` | `"none"` | `"none"`, or `"local-model"` to embed in-process. `"openai-compatible"` parses and is refused: nothing dials out for a vector |
-| `embeddings.model` | unset — required by `local-model` | The id from `np models install`; there is no guessing, because an id nobody installed cannot own a vector |
-| `embeddings.dim` | the installed row's width | A declared width that disagrees with the row is refused before any write |
+| `embeddings.provider` | `"none"` | `"none"`; `"local-model"` to embed in-process; or `"openai-compatible"` to take vectors from a self-hosted server (ADR 0012, [F53](design-f53-embedding-endpoint.md)). The server's address and key are **not keys**: they come only from `NP_EMBED_BASE_URL` and `NP_EMBED_API_KEY` in the environment np runs in |
+| `embeddings.model` | unset — required by `local-model` and `openai-compatible` | For `local-model`, the id from `np models install`; there is no guessing, because an id nobody installed cannot own a vector. For `openai-compatible`, the name the server knows its model by (sent as `"model"`); vectors are stored under an id derived from it, the width and both prefixes, so changing any of them re-embeds rather than mixing vector spaces |
+| `embeddings.dim` | the installed row's width — required by `openai-compatible` | A declared width that disagrees with the row is refused before any write. For the endpoint it is the width the server must answer with; a vector of any other width is refused |
+| `embeddings.prefix_doc` | `""` | Read only by `openai-compatible`: text prepended to every passage sent to the server. A local model's prefixes come from its `models` row |
+| `embeddings.prefix_query` | `""` | Read only by `openai-compatible`: text prepended to every search query sent to the server |
 | `embeddings.max_tokens` | `1024` | Token budget per sequence. Over-budget chunks are **reported**, never silently truncated |
 | `embeddings.threads` | `"auto"` | Worker count for llama.cpp: `min(cpus, max(min(cpus, 4), 80%))`, so 16 CPUs → 12 and a 2-core laptop → 2. An integer pins it; `0`, negatives and non-integers are refused. The reranker's scoring passes use the same count — a pair is batch work of the same shape |
 | `embeddings.query_threads` | `"auto"` | Worker count for encoding a **search query**: `auto` is `min(embeddings.threads, 2)`. A query is one short sequence — on an idle machine two workers encode it nearly as fast as twelve, and on a busy one (an `embed` running beside a person typing) every extra worker waits for a core, which cost one measured search 8× its wall time and ~35× its CPU. An integer pins it; refused like `embeddings.threads`, naming this key |
@@ -55,6 +57,15 @@ model = "embeddinggemma-2"
 # threads = "auto"         # or an integer
 # query_threads = "auto"   # workers for one search query: auto = min(threads, 2)
 # log_level = "warn"       # off | error | warn | info | debug — llama.cpp's stderr volume
+
+# …or vectors from a self-hosted OpenAI-compatible server. Its address and key live in the environment,
+# never here: NP_EMBED_BASE_URL (with or without /v1) and, if it wants one, NP_EMBED_API_KEY.
+# [embeddings]
+# provider = "openai-compatible"
+# model = "my-embedding-model"   # the name the server knows
+# dim = 1024                     # required: the width it answers with
+# prefix_doc = ""                # optional, prepended to every passage
+# prefix_query = ""              # optional, prepended to every query
 
 [catalog]
 max_entries_per_file = 600

@@ -78,12 +78,12 @@ can talk to a server it cannot configure still deserves answers.
 | `search` | `workspace`, `query`, `limit?`, `mode?` (`keyword`\|`semantic`\|`hybrid`), `prefix?` (boolean), `rerank?` (boolean or null), `rerank_text?` (`title-body`\|`body`) | the same document as `np search --json`, including the `rerank` object (**F51**) | `search_document` | `-32602` missing/unknown key, a `prefix`/`rerank` that is not a boolean, or a `rerank_text` that is neither spelling; `-32000` workspace unreadable, or `rerank: true` with no reranker to run — the fault carries the CLI's refusal sentence verbatim |
 | `scan` | `workspace` | the same report as `np scan --json` | `ScanReport` | `-32602`; `-32000` |
 | `embed` | `workspace` | the same report as `np embed --json` | `embed_report` | `-32602`; `-32000` (including a build without the inference feature) |
-| `models.list` | `workspace` | `{models, fetching, unclaimed, pinned, models_dir_error}` — installed-artifact rows, any fetch in flight, and what a fetch **would** cost before one starts | `listing_json`, the CLI's own builder | `-32602` |
+| `models.list` | `workspace` | `{models, fetching, unclaimed, pinned, reranker, models_dir_error, embedding_provider}` — installed-artifact rows, any fetch in flight, and what a fetch **would** cost before one starts | `listing_json`, the CLI's own builder | `-32602` |
 | [`links.list`](#reading-the-link-graph) | `workspace`, `rel?` | `{indexed, edges, unresolved}` — who links each note, and every dead target with the file and line it was written on | `links_json` | `-32602` on an empty or non-string `rel`; `-32000` when the workspace is not a directory |
 | [`items.list`](#reading-the-tasks) | `workspace`, `state?` (array of `open`\|`done`\|`paused`), `since?`, `until?` (`YYYY-MM-DD`), `prefix?`, `exclude?` (array), `anchor?`, `limit?` | `{indexed, total, truncated, items}` — the checkboxes and status markers of live notes, each with its anchor, nesting and effective date | `items_json`, the CLI's own builder | `-32602` on a mistyped parameter, an unknown state, a day the calendar does not have, an anchor written with its caret, or `limit: 0`; `-32000` when the workspace is not a directory |
-| [`embeddings.enable`](#turning-embeddings-on-or-off) | `model` | `{changed, provider, model, fetch, persisted_to}` — what the config file now says, and what a first `embed` would cost. **Fetches nothing** | `embeddings_document`, the CLI's own builder | `-32602` on a missing or non-string `model`, or an unknown key; `-32000` for an id this build does not pin, a build with no inference runtime (`local-model-not-built`), or a config that does not load today |
+| [`embeddings.enable`](#turning-embeddings-on-or-off) | `model`, `provider?` (`"local-model"` or `"openai-compatible"`), and for the endpoint `dim`, `prefix_doc?`, `prefix_query?` | `{changed, provider, model, fetch, persisted_to}`, plus `endpoint` for `openai-compatible` — what the config file now says, and what a first `embed` would cost. **Fetches nothing** | `embeddings_document`, the CLI's own builder | `-32602` on a missing or non-string `model`, an unknown key (including `base_url` and `api_key`, which are never parameters), an endpoint with no `dim`, or `dim`/prefixes sent with `local-model`; `-32000` for an id this build does not pin, a build with no inference runtime (`local-model-not-built`), a build with no HTTP client, or a config that does not load today |
 | [`embeddings.disable`](#turning-embeddings-on-or-off) | none | the same document, with `fetch: null` and `provider: "none"` | `embeddings_document` | `-32000` only when the file cannot be written; `-32602` on any parameter |
-| `status.get` | `workspace` | `{last, fetch_markers, last_scan, running, queued, models_held}` — answered at once, even mid-request | its own builder | `-32602` |
+| `status.get` | `workspace` | `{last, fetch_markers, last_scan, running, queued, models_held, embedding_provider}` — answered at once, even mid-request | its own builder | `-32602` |
 | [`cancel`](#cancelling-a-request) | `request` (the id to stop) | `{request, state, cancelled}` — `state` is `queued`, `running` or `unknown`; answered at once | its own builder | `-32602` on a missing or non-string, non-number `request` |
 | [`models.warm`](#models-held-between-requests) | `workspace`, `rerank?` (boolean or null) | `{held, embedder, reranker}` — loads the embedding model (and the reranker when asked, or when `[search] rerank` is on) so the first search does not pay for it. **Never downloads** | its own builder | `-32602`; `-32000` workspace unreadable |
 | [`models.release`](#models-held-between-requests) | none | `{released}` — the model ids whose memory was handed back | its own builder | — |
@@ -234,6 +234,34 @@ There is deliberately **no `workspace` parameter**. The file this writes is glob
 scope np does not have — and #7's own point was that only np can decide which of consent-per-vault, artifacts-per-workspace and
 config-globally a consent answer belongs to. The answer is: the *decision* is global, the *artifacts* are per workspace, so an
 application enables once and then runs `scan`/`embed` per vault, which fetch into that workspace's artifact directory under F38.
+
+### An embedding endpoint instead of the local model
+
+A client can ask for vectors from a self-hosted OpenAI-compatible server instead (**ADR 0012**,
+[**F53**](design-f53-embedding-endpoint.md)):
+
+```json
+{"id":8,"jsonrpc":"2.0","method":"embeddings.enable","params":{"provider":"openai-compatible","model":"my-embedding-model","dim":1024,"prefix_query":"query: "}}
+```
+
+- `model` is the name the server knows. `dim` is required, and it is the width every answer must have. `prefix_doc` and
+  `prefix_query` are optional, and an omitted one is written as `""`, so a prefix set earlier is cleared.
+- **The server's address and key are never parameters.** np reads them from its own environment, `NP_EMBED_BASE_URL` and
+  `NP_EMBED_API_KEY`, which whoever starts `np serve` sets. A client that sends `base_url` or `api_key` gets `-32602` like any
+  other unknown key, and np never writes either value into the file or any answer.
+- The answer is the same document, with `fetch: null` because there is nothing to download, plus one key:
+  `endpoint: {model_id, dim, base_url_set, api_key_set}`. `model_id` is the id the vectors are stored under: derived from the
+  model, the width and both prefixes, so changing any of them re-embeds instead of mixing vector spaces. The two `*_set` keys
+  are booleans about this server's environment. They are never the values.
+- `changed` can list `embeddings.dim`, `embeddings.prefix_doc` and `embeddings.prefix_query` beside the usual two. Switching
+  back to a pinned local model with `{"model": "embeddinggemma-2"}` also rewrites `embeddings.dim` when the file still holds
+  the endpoint's width, because otherwise the next `embed` would refuse a width mismatch.
+- `np embeddings enable <model> --provider openai-compatible --dim <n> [--prefix-doc …] [--prefix-query …]` is the terminal's
+  copy of this method.
+
+When the endpoint is down, `search` in `hybrid` mode answers from keywords with `offline: true` and `reason:
+"endpoint-unreachable"`, and `embed` reports `owed and not produced` with `offline: true`. A `401`/`403` is a refusal on
+every method, because a wrong key is not an outage.
 
 ## States travel as data, not as errors
 
@@ -397,6 +425,10 @@ Every key is always present.
   `status.get` is answered by the reader thread the moment it arrives, so this is a live reading, not the last one.
 - `queued` — how many requests wait behind it.
 - `models_held` — model ids whose weights this server keeps resident between requests (see below).
+- `embedding_provider` — where vectors come from, read from config on every call: `{provider, model, dim, model_id}`, where
+  `provider` is `none`, `local-model` or `openai-compatible` and `model_id` is the id vectors are stored under (`null` for
+  `none`). For `openai-compatible` it adds `base_url_set` and `api_key_set`, booleans saying whether `NP_EMBED_BASE_URL` and
+  `NP_EMBED_API_KEY` are set in this server's environment. `models.list` carries the same object.
 
 `status.get` never opens or creates the workspace database, and never touches a marker file — asking for status on a path that
 is not a workspace returns an empty list and leaves no files behind.

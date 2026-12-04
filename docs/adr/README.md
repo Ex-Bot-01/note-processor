@@ -17,3 +17,4 @@ treat what follows as settled unless a human reopens it.
 | [0009](0009-how-work-is-done.md) | Fresh implementer, fresh reviewer, merge only on the human's word | — |
 | [0010](0010-the-crate-is-mit.md) | The crate is MIT, and not dual-licensed | — |
 | [0011](0011-np-stays-an-indexer.md) | np stays an indexer; the client writes the daily loop | 2026-11-30 |
+| [0012](0012-embeddings-may-come-from-an-endpoint.md) | Embeddings may come from a self-hosted OpenAI-compatible endpoint | — |

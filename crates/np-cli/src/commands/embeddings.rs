@@ -13,11 +13,25 @@ use std::path::Path;
 #[derive(Debug, Subcommand)]
 pub(crate) enum EmbeddingsCommand {
     /// Say yes: write `[embeddings] provider = "local-model"` and `model = <id>`. **Fetches nothing** — the download happens
-    /// on the first `np embed` (or `np serve`'s `embed`), under the fetch command's announcement and digest
+    /// on the first `np embed` (or `np serve`'s `embed`), under the fetch command's announcement and digest. With
+    /// `--provider openai-compatible`, write an endpoint configuration instead: `<id>` is the server's model name, `--dim` is
+    /// required, and the server's address and key stay in `NP_EMBED_BASE_URL` / `NP_EMBED_API_KEY`
     Enable {
-        /// The model to use, which must be one this build pins. `np models list --json` prints them under `pinned`, with the
-        /// byte count each one costs.
+        /// The model to use: one this build pins for `local-model` (`np models list --json` prints them under `pinned`, with
+        /// the byte count each one costs), or the name the server knows for `openai-compatible`.
         id: String,
+        /// `local-model` (the default) or `openai-compatible`.
+        #[arg(long)]
+        provider: Option<String>,
+        /// The width the endpoint answers with. Required with `--provider openai-compatible`, refused otherwise.
+        #[arg(long)]
+        dim: Option<u16>,
+        /// Text the endpoint provider prepends to every passage. Endpoint only.
+        #[arg(long)]
+        prefix_doc: Option<String>,
+        /// Text the endpoint provider prepends to every query. Endpoint only.
+        #[arg(long)]
+        prefix_query: Option<String>,
         /// Print what changed as JSON instead of as sentences.
         #[arg(long)]
         json: bool,
@@ -75,7 +89,7 @@ pub(crate) fn embeddings_apply(
     target: np_core::config_write::EmbeddingsTarget<'_>,
     surface: np_core::config_write::WriteSurface,
 ) -> Result<EmbeddingsOutcome, Box<dyn Error>> {
-    let enabling = matches!(target, np_core::config_write::EmbeddingsTarget::On { .. });
+    let enabling = !matches!(target, np_core::config_write::EmbeddingsTarget::Off);
     let path = np_core::config::config_file_path().ok_or_else(|| -> Box<dyn Error> {
         "np cannot tell where your config file belongs: set $XDG_CONFIG_HOME or $HOME (Windows: %APPDATA%) so \
          note-processor/config.toml has a place to live — refusing to write one somewhere surprising"
@@ -91,18 +105,19 @@ pub(crate) fn embeddings_apply(
     // being true. `None` rather than `Some(&path)` because an installation with no config file is a real state this door
     // answers from (disabling on one writes nothing), and "no file" means np's defaults, which is exactly what the next run uses.
     let config = Config::load(None)?;
-    let provider = match config.embeddings.provider {
-        EmbeddingProvider::LocalModel => "local-model",
-        EmbeddingProvider::OpenAiCompatible => "openai-compatible",
-        EmbeddingProvider::None => "none",
-    };
+    let provider = provider_word(config.embeddings.provider);
     let model = config.embeddings.model.clone();
-    let document = embeddings_document(
+    let mut document = embeddings_document(
         &write.changed,
         provider,
         model.as_deref(),
         write.persisted_to.as_deref(),
     );
+    // Present only for the endpoint, so every existing document keeps its shape: a key that appears exactly when there is a
+    // server to talk about is a signal rather than schema noise.
+    if let (Some(endpoint), Some(object)) = (endpoint_json(&config), document.as_object_mut()) {
+        object.insert("endpoint".to_string(), endpoint);
+    }
     Ok(EmbeddingsOutcome {
         document,
         changed: write.changed,
@@ -151,7 +166,19 @@ pub(crate) fn embeddings_run(
             outcome.provider,
             outcome.model.as_deref().unwrap_or("none")
         ));
-        if let Some(model) = outcome.model.as_deref() {
+        if outcome.provider == "openai-compatible" {
+            // Nothing to download, and the one thing the file cannot hold: where the server is. Said as whether it is set in
+            // this shell, never as the value.
+            let set = np_core::endpoint::env_is_set(np_core::endpoint::BASE_URL_VAR);
+            emit(&format!(
+                "vectors come from the server NP_EMBED_BASE_URL names ({}); the key, if any, is read from NP_EMBED_API_KEY",
+                if set {
+                    "set in this shell"
+                } else {
+                    "not set in this shell — set it wherever np runs"
+                }
+            ));
+        } else if let Some(model) = outcome.model.as_deref() {
             // The price, named before anything is fetched (#3's rule that the cost travels with the consent), and the fact
             // that this command itself downloaded nothing.
             emit(&format!(
@@ -212,4 +239,93 @@ pub(crate) fn embeddings_document(
         // check what an application did. `null` only when nothing resolved a config path *and* nothing needed writing.
         "persisted_to": persisted_to.map(|path| path.display().to_string()),
     })
+}
+
+/// The provider spelling a config resolves to, as the config file writes it.
+pub(crate) fn provider_word(provider: EmbeddingProvider) -> &'static str {
+    match provider {
+        EmbeddingProvider::LocalModel => "local-model",
+        EmbeddingProvider::OpenAiCompatible => "openai-compatible",
+        EmbeddingProvider::None => "none",
+    }
+}
+
+/// What an `openai-compatible` configuration means beyond `provider` and `model`: the id its vectors are stored under, its
+/// width, and whether each `NP_EMBED_*` variable is set **in this process** — as booleans, because the value of either is
+/// exactly what no document may carry. `None` for any other provider.
+pub(crate) fn endpoint_json(config: &Config) -> Option<Value> {
+    let spec = np_core::endpoint::EndpointSpec::from_config(&config.embeddings)?;
+    Some(json!({
+        "model_id": spec.model_id(),
+        "dim": spec.dim,
+        "base_url_set": np_core::endpoint::env_is_set(np_core::endpoint::BASE_URL_VAR),
+        "api_key_set": np_core::endpoint::env_is_set(np_core::endpoint::API_KEY_VAR),
+    }))
+}
+
+/// The `embedding_provider` object `status.get` and `models.list` answer with: which provider the config names, the model it
+/// names, the width, and the id vectors are stored under — which for an endpoint is the derived one, never the server's name.
+/// The endpoint adds `base_url_set` and `api_key_set`, booleans for the same reason as in [`endpoint_json`].
+pub(crate) fn embedding_provider_json(config: &Config) -> Value {
+    let embeddings = &config.embeddings;
+    let mut object = json!({
+        "provider": provider_word(embeddings.provider),
+        "model": embeddings.model,
+        "dim": embeddings.dim,
+        "model_id": match embeddings.provider {
+            EmbeddingProvider::None => None,
+            EmbeddingProvider::LocalModel => embeddings.model.clone(),
+            EmbeddingProvider::OpenAiCompatible => np_core::endpoint::EndpointSpec::from_config(embeddings)
+                .map(|spec| spec.model_id()),
+        },
+    });
+    if let (Some(endpoint), Some(map)) = (endpoint_json(config), object.as_object_mut()) {
+        for key in ["base_url_set", "api_key_set"] {
+            map.insert(key.to_string(), endpoint[key].clone());
+        }
+    }
+    object
+}
+
+/// Turn one enable request — from argv or from serve's params — into the target `config_write` writes, refusing the
+/// combinations that mean nothing. One function for both doors, so the terminal and the pipe accept exactly the same asks.
+///
+/// `dim` and the prefixes belong to the endpoint: a local model's width and prefixes come from its pinned row, so accepting
+/// them there would be accepting values that are then ignored.
+pub(crate) fn enable_target<'a>(
+    provider: Option<&str>,
+    model: &'a str,
+    dim: Option<u16>,
+    prefix_doc: Option<&'a str>,
+    prefix_query: Option<&'a str>,
+) -> Result<np_core::config_write::EmbeddingsTarget<'a>, String> {
+    match provider.unwrap_or("local-model") {
+        "local-model" => {
+            if dim.is_some() || prefix_doc.is_some() || prefix_query.is_some() {
+                return Err(
+                    "\"dim\", \"prefix_doc\" and \"prefix_query\" are for provider \"openai-compatible\"; a local model's \
+                     width and prefixes come from its pinned row"
+                        .to_string(),
+                );
+            }
+            Ok(np_core::config_write::EmbeddingsTarget::On { model })
+        }
+        "openai-compatible" => {
+            let Some(dim) = dim.filter(|dim| *dim > 0) else {
+                return Err(
+                    "provider \"openai-compatible\" needs \"dim\", the width the server answers with (1 to 65535)"
+                        .to_string(),
+                );
+            };
+            Ok(np_core::config_write::EmbeddingsTarget::Endpoint {
+                model,
+                dim,
+                prefix_doc: prefix_doc.unwrap_or(""),
+                prefix_query: prefix_query.unwrap_or(""),
+            })
+        }
+        other => Err(format!(
+            "provider \"{other}\" is not one embeddings can be enabled with: use \"local-model\" or \"openai-compatible\""
+        )),
+    }
 }

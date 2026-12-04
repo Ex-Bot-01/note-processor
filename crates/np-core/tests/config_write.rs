@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use np_core::config::Config;
 use np_core::config_write::{
-    self, EmbeddingsTarget, Runtime, WriteSurface, KEY_MODEL, KEY_PROVIDER,
+    self, EmbeddingsTarget, Runtime, WriteSurface, KEY_DIM, KEY_MODEL, KEY_PREFIX_DOC, KEY_PROVIDER,
 };
 use tempfile::TempDir;
 
@@ -98,8 +98,14 @@ impl Drop for TestEnv {
 }
 
 /// The runtime every enable case asks with: a build that has the inference runtime. The other arm gets its own case.
-const WITH_RUNTIME: Runtime = Runtime { local_model: true };
-const WITHOUT_RUNTIME: Runtime = Runtime { local_model: false };
+const WITH_RUNTIME: Runtime = Runtime {
+    local_model: true,
+    endpoint: true,
+};
+const WITHOUT_RUNTIME: Runtime = Runtime {
+    local_model: false,
+    endpoint: false,
+};
 
 /// A model this build pins, read from the pin table rather than hardcoded, so a re-pin moves these cases with it instead of
 /// failing on a string nobody changed.
@@ -518,9 +524,8 @@ fn a_file_that_does_not_load_today_is_refused_and_left_untouched() {
 
 #[test]
 fn a_file_whose_provider_this_build_refuses_is_refused_too() {
-    // The same rule in a different shape: valid TOML that this build refuses to load. `openai-compatible` is the case F50's
-    // rule 1 was written with in mind, because it is *parseable* and only validation objects — the exact class of file a
-    // text-first editor would happily rewrite.
+    // The same rule in a different shape: valid TOML that this build refuses to load. An `openai-compatible` provider with no
+    // model is *parseable* and only validation objects — the exact class of file a text-first editor would happily rewrite.
     let env = TestEnv::install();
     let path = env.write(
         "data_dir = \"/home/agent/data\"\n\n[embeddings]\nprovider = \"openai-compatible\"\n",
@@ -535,7 +540,7 @@ fn a_file_whose_provider_this_build_refuses_is_refused_too() {
         WriteSurface::Cli,
     )
     .expect_err(
-        "`openai-compatible` is parseable and refused at load (**F50**'s rule 1 covers it)",
+        "an endpoint with no model is parseable and refused at load (**F50**'s rule 1 covers it)",
     );
     assert!(err.to_string().contains("openai-compatible"), "{err}");
     assert_eq!(
@@ -690,5 +695,118 @@ fn provenance_names_the_door_that_wrote_the_file() {
     assert!(
         !from_disable.contains("np embeddings disable"),
         "and not by a command line nobody typed: {from_disable}"
+    );
+}
+
+/// An endpoint enable (ADR 0012): what a file holds afterwards, read back through the loader every run uses.
+fn endpoint<'a>(model: &'a str, dim: u16, prefix_doc: &'a str) -> EmbeddingsTarget<'a> {
+    EmbeddingsTarget::Endpoint {
+        model,
+        dim,
+        prefix_doc,
+        prefix_query: "",
+    }
+}
+
+#[test]
+fn an_endpoint_enable_writes_its_keys_and_lists_only_those_that_moved() {
+    let env = TestEnv::install();
+    let path = env.write("data_dir = \"/home/agent/data\"\n# mine\n");
+    let write = config_write::set_embeddings_in(
+        &path,
+        endpoint("Org/Embed", 1024, "passage: "),
+        &WITH_RUNTIME,
+        WriteSurface::Serve,
+    )
+    .expect("an endpoint enable writes");
+    // `prefix_query` is asked to be empty, which is already what the file resolves to, so it is not a change.
+    assert_eq!(
+        write.changed,
+        vec![KEY_PROVIDER, KEY_MODEL, KEY_DIM, KEY_PREFIX_DOC]
+    );
+    let text = fs::read_to_string(&path).expect("test step: read it back");
+    assert!(text.contains("# mine"), "unrelated lines survive: {text}");
+    let loaded = Config::load(Some(&path)).expect("what np wrote loads");
+    assert_eq!(
+        loaded.embeddings.provider,
+        np_core::config::EmbeddingProvider::OpenAiCompatible
+    );
+    assert_eq!(loaded.embeddings.model.as_deref(), Some("Org/Embed"));
+    assert_eq!(loaded.embeddings.dim, Some(1024));
+    assert_eq!(loaded.embeddings.prefix_doc, "passage: ");
+    for forbidden in ["NP_EMBED", "http"] {
+        assert!(
+            !text.contains(forbidden),
+            "no address or key ever reaches the file: {text}"
+        );
+    }
+
+    let again = config_write::set_embeddings_in(
+        &path,
+        endpoint("Org/Embed", 1024, "passage: "),
+        &WITH_RUNTIME,
+        WriteSurface::Serve,
+    )
+    .expect("asking twice is fine");
+    assert!(again.changed.is_empty(), "{:?}", again.changed);
+
+    // An omitted prefix means empty, so it clears the one written above — and only that key moves.
+    let cleared = config_write::set_embeddings_in(
+        &path,
+        endpoint("Org/Embed", 1024, ""),
+        &WITH_RUNTIME,
+        WriteSurface::Serve,
+    )
+    .expect("clearing a prefix writes");
+    assert_eq!(cleared.changed, vec![KEY_PREFIX_DOC]);
+    let loaded = Config::load(Some(&path)).expect("what np wrote loads");
+    assert_eq!(loaded.embeddings.prefix_doc, "");
+}
+
+#[test]
+fn an_endpoint_enable_needs_the_http_client_and_not_the_runtime() {
+    let env = TestEnv::install();
+    let path = env.untouched();
+    let before = fs::read_to_string(&path).expect("test setup: read the file");
+    let no_client = Runtime {
+        local_model: true,
+        endpoint: false,
+    };
+    let err =
+        config_write::set_embeddings_in(&path, endpoint("m", 8, ""), &no_client, WriteSurface::Cli)
+            .expect_err("a build with no HTTP client refuses");
+    assert!(err.to_string().contains("fetch"), "{err}");
+    assert_eq!(fs::read_to_string(&path).expect("read"), before);
+
+    let client_only = Runtime {
+        local_model: false,
+        endpoint: true,
+    };
+    let path = env.write("data_dir = \"/home/agent/data\"\n");
+    config_write::set_embeddings_in(&path, endpoint("m", 8, ""), &client_only, WriteSurface::Cli)
+        .expect("no inference runtime is needed to call a server");
+}
+
+#[test]
+fn a_local_enable_over_an_endpoint_config_puts_the_pinned_width_back() {
+    let env = TestEnv::install();
+    let path = env.write(
+        "data_dir = \"/home/agent/data\"\n\n[embeddings]\nprovider = \"openai-compatible\"\nmodel = \"m\"\ndim = 1024\n",
+    );
+    let id = a_pinned_id();
+    let write = config_write::set_embeddings_in(
+        &path,
+        EmbeddingsTarget::On { model: &id },
+        &WITH_RUNTIME,
+        WriteSurface::Cli,
+    )
+    .expect("switching back to the local model writes");
+    assert_eq!(write.changed, vec![KEY_PROVIDER, KEY_MODEL, KEY_DIM]);
+    let loaded = Config::load(Some(&path)).expect("what np wrote loads");
+    let pinned = np_core::pins::identity(&id).expect("a pinned id").dim;
+    assert_eq!(
+        loaded.embeddings.dim,
+        Some(pinned),
+        "a stale endpoint width would make the next embed refuse"
     );
 }

@@ -264,7 +264,10 @@ fn keys(value: &serde_json::Value) -> Vec<String> {
 /// `reranker` joined this set with the rerank stage: the scoring head this build pins is reported beside the models,
 /// and it is a section rather than a row because there is no `models` row behind one — a reranker declares no vector
 /// width, so it is not a model in the sense that table means. Adding a key had to fail three cases here, and it did.
+/// `embedding_provider` joined with F53 (`docs/design-f53-embedding-endpoint.md` §5): where vectors come from — a local
+/// model or an endpoint, and for an endpoint whether its variables are set — sits beside the rows that say which are here.
 const LIST_KEYS: &[&str] = &[
+    "embedding_provider",
     "fetching",
     "models",
     "models_dir_error",

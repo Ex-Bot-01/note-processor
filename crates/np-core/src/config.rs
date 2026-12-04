@@ -520,21 +520,16 @@ pub enum EmbeddingProvider {
     /// would accept — a local provider with no identity has nothing to write `embeddings.model` under, and
     /// guessing one would be a second source of model identity.
     LocalModel,
-    /// An OpenAI-compatible HTTP endpoint. **Kept parseable and refused at [`Config::load`]**, because
-    /// embeddings are local now: the self-hosted server exposes no embeddings route and nothing in this program dials out for a vector, so the spelling names
-    /// something no code path can satisfy.
-    ///
-    /// Deleting it instead was decided against: an existing
-    /// `config.toml` would then fail with serde's verbatim "unknown variant" text — which
-    /// [`ConfigError::Parse`] passes through — accusing a valid file of being broken and stopping `np scan`
-    /// cold without naming a reason. The `continuation_indent` precedent is this exact shape: refuse at load
-    /// in our own words, naming what changed and which key to set instead.
+    /// A self-hosted OpenAI-compatible HTTP endpoint (ADR 0012): `np_core::endpoint::EndpointEmbedder` posts to
+    /// `$NP_EMBED_BASE_URL/embeddings`. [`Config::load`] requires [`EmbeddingsConfig::model`] (the server's name for its
+    /// model) and [`EmbeddingsConfig::dim`]; the address and key are environment-only and never config keys, so loading a file
+    /// that names this provider contacts nothing and checks no variable — the provider does that when it is built.
     ///
     /// Renamed by hand because `rename_all` cannot know it: serde kebab-cases `OpenAiCompatible` into
     /// `open-ai-compatible`, while the docs and the roadmap spell the config value `openai-compatible`. The explicit
-    /// attribute is what keeps the documented spelling the only one that reaches our refusal, and
+    /// attribute is what keeps the documented spelling the only one the loader accepts, and
     /// `tests/config.rs` sends every variant through a file precisely so this cannot drift — a lost rename
-    /// turns the refusal into serde's, which that test fails on.
+    /// turns a working config into serde's "unknown variant", which that test fails on.
     #[serde(rename = "openai-compatible")]
     OpenAiCompatible,
 }
@@ -609,6 +604,13 @@ pub struct EmbeddingsConfig {
     ///   by name through [`crate::loglevel::resolve_level_from_env`], and a field that sometimes held the file's word and sometimes the
     ///   environment's would leave a reader unable to tell which they edited.
     pub log_level: Option<LogLevel>,
+    /// Text prepended to every passage sent to an `openai-compatible` endpoint — **default empty**. Named after the
+    /// `models.prefix_doc` column it becomes, because a local model's prefixes live in that row and only the endpoint has no
+    /// row to carry them until `np embed` writes one. Read by no other provider.
+    pub prefix_doc: String,
+    /// Text prepended to every search query sent to an `openai-compatible` endpoint — **default empty**; the
+    /// `models.prefix_query` column's twin, read by no other provider.
+    pub prefix_query: String,
 }
 
 /// Hand-written rather than derived, so the default `max_tokens` is one number in one place — and so a later
@@ -624,6 +626,8 @@ impl Default for EmbeddingsConfig {
             query_threads: ThreadCount::default(),
             // Unset rather than a level: see the field's note on why "nobody said" is not "said `off`".
             log_level: None,
+            prefix_doc: String::new(),
+            prefix_query: String::new(),
         }
     }
 }
@@ -1043,16 +1047,6 @@ fn validate_embeddings(cfg: &Config) -> Result<(), ConfigError> {
             cfg.embeddings.max_tokens
         )));
     }
-    if cfg.embeddings.provider == EmbeddingProvider::OpenAiCompatible {
-        //   decision: the variant stays, the capability does not. Naming both halves — what went away and
-        // what to write instead — is what makes this a refusal a user can act on rather than a regression.
-        return Err(invalid_data(
-            "embeddings.provider = \"openai-compatible\" names an HTTP endpoint provider, and embeddings are \
-             local now: nothing in np dials out for a vector. Set embeddings.provider = \"local-model\" and \
-             embeddings.model to an installed model id"
-                .to_string(),
-        ));
-    }
     // A zero width is refused here as well as in `np models install --dim`, and for the same stated reason:
     // migration 7's `CHECK (length(vector) = 4 * dim)` admits a zero-byte vector when `dim` is 0. A config-supplied
     // `dim` is load-bearing — it becomes [`crate::embed::LocalModelProvider::new`]'s `configured` argument — so the
@@ -1064,6 +1058,9 @@ fn validate_embeddings(cfg: &Config) -> Result<(), ConfigError> {
              width unset)"
                 .to_string(),
         ));
+    }
+    if cfg.embeddings.provider == EmbeddingProvider::OpenAiCompatible {
+        validate_endpoint(&cfg.embeddings)?;
     }
     if cfg.embeddings.provider == EmbeddingProvider::LocalModel {
         let Some(model) = cfg.embeddings.model.as_deref() else {
@@ -1096,6 +1093,50 @@ fn validate_embeddings(cfg: &Config) -> Result<(), ConfigError> {
 /// A config *value* refused as data, the way the indent ceiling refuses an oversized value — see [`validate_embeddings`].
 fn invalid_data(message: String) -> ConfigError {
     ConfigError::Io(io::Error::new(io::ErrorKind::InvalidData, message))
+}
+
+/// Longest `embeddings.model` an endpoint provider accepts. Server model names are paths like `org/name-variant`; the bound
+/// exists so a value pasted by mistake (a whole document) is refused here instead of being sent with every request.
+pub const MAX_ENDPOINT_MODEL_CHARS: usize = 256;
+
+/// The `openai-compatible` rules: a model name the server can be asked for, and a declared width.
+///
+/// The model name is the server's, so `models::validate_id` does not apply — uppercase and `/` are ordinary there. The id
+/// vectors are stored under is derived from it (`endpoint::EndpointSpec::model_id`), which is why this only bounds what is
+/// sent. `dim` is required because no local row exists to supply one, and a width learned from the first answer would let
+/// a misconfigured server decide what the index stores.
+fn validate_endpoint(embeddings: &EmbeddingsConfig) -> Result<(), ConfigError> {
+    let Some(model) = embeddings.model.as_deref() else {
+        return Err(invalid_data(
+            "embeddings.provider = \"openai-compatible\" needs embeddings.model to name the model the server \
+             serves; none is set"
+                .to_string(),
+        ));
+    };
+    if model.trim().is_empty() {
+        return Err(invalid_data(
+            "embeddings.model is empty: name the model the embedding server serves".to_string(),
+        ));
+    }
+    if model.chars().count() > MAX_ENDPOINT_MODEL_CHARS {
+        return Err(invalid_data(format!(
+            "embeddings.model is longer than {MAX_ENDPOINT_MODEL_CHARS} characters, which no server model name is"
+        )));
+    }
+    if model.chars().any(char::is_control) {
+        return Err(invalid_data(
+            "embeddings.model contains a control character, which no server model name does"
+                .to_string(),
+        ));
+    }
+    if embeddings.dim.is_none() {
+        return Err(invalid_data(
+            "embeddings.provider = \"openai-compatible\" needs embeddings.dim, the width the server answers with; \
+             none is set"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Take any `[models]` value the file left unset from the environment, normalise both spellings, and refuse what
