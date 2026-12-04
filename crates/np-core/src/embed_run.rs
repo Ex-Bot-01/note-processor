@@ -412,6 +412,10 @@ pub struct EmbedReport {
     /// [`EmbedOutcome::Offline`] produced without an attempt, and never `true` when the origin *answered* (404, 403, a
     /// redirect, wrong bytes) — those are refusals, not outages, and skipping past them is how a broken mirror becomes
     /// permanent.
+    ///
+    /// Also `true` beside arm (iv) when an `openai-compatible` endpoint was down for a batch
+    /// ([`EmbedError::endpoint_down`]): the same outage, met by the other network caller. A 401 or a malformed answer is
+    /// not an outage and leaves this `false`.
     pub offline: bool,
     /// Image links this run looked at, counted **per link occurrence after per-note de-duplication of the written
     /// target** — so a figure linked twice in one note is one here, and a byte-identical copy in a second note
@@ -853,6 +857,28 @@ fn run(
         Ok(id) => id,
         Err(outcome) => return Ok(EmbedReport::unread(configured_id(cfg), outcome)),
     };
+    // An endpoint has no install step, so the row its vectors reference is written here, by the command that is about to
+    // write those vectors — and only when a provider was handed over, so a run that cannot embed leaves the table alone.
+    // `sha256 = NULL` is the schema's existing word for "no local weights"; the id already encodes width and prefixes,
+    // so an existing row under it declares the same tuple and `insert_model`'s do-nothing on conflict is the right answer.
+    if let (Some(spec), Resolution::Provider(_)) = (
+        crate::endpoint::EndpointSpec::from_config(&cfg.embeddings),
+        &resolution,
+    ) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
+        db::insert_model(
+            &db,
+            &model_id,
+            i64::from(spec.dim),
+            None,
+            &spec.prefix_doc,
+            &spec.prefix_query,
+            now,
+        )?;
+    }
     let row = match db::model_row(&db, &model_id)? {
         Some(row) => row,
         // The other half of arm (ii): a `model` naming no installed row. Naming the key and the id is what
@@ -1023,9 +1049,13 @@ fn run(
     // Checked here rather than first because a corpus that needs no work needs no model; exit state (i)
     // says nothing owed is exit 0 whatever else is true.
     let artifact = cfg.workspace_models_dir(&root).join(&model_id);
+    // An endpoint provider reads no file, so arm (iii) cannot apply to it: its row has no artifact, by design.
+    let reads_no_artifact = cfg.embeddings.provider == EmbeddingProvider::OpenAiCompatible;
     let provider = match resolution {
         // The artifact is there and readable, so the provider that was built against it can run.
-        Resolution::Provider(provider) if artifact_file_exists(&artifact) => provider,
+        Resolution::Provider(provider) if reads_no_artifact || artifact_file_exists(&artifact) => {
+            provider
+        }
         // Two ways to meet this arm: the caller already failed to read the file (`ArtifactAbsent`, taken as the
         // fact for this run — see its doc), or the file stopped being there between that read and here. Either
         // way there is no provider to hand the owed chunks to, so arm (iii) answers, and one report literal
@@ -1108,6 +1138,8 @@ fn run(
     // `EmbedError` message is input-free and secret-free by that type's own rule.
     let mut reason: Option<String> = None;
     let mut cancelled = false;
+    // Set when a batch failed because the endpoint is down, so the report carries `offline` the way a failed fetch does.
+    let mut endpoint_down = false;
 
     // The pass says where it starts, and how much work it starts with. `owed.len()` is free — this is the vector the run
     // just built to decide what to embed, not another query — so a client gets a denominator from the first line instead of
@@ -1178,6 +1210,7 @@ fn run(
                         }
                         Err(other) => {
                             errors += 1;
+                            endpoint_down |= other.endpoint_down();
                             reason = Some(other.to_string());
                             break 'batches;
                         }
@@ -1186,6 +1219,7 @@ fn run(
             }
             Err(other) => {
                 errors += 1;
+                endpoint_down |= other.endpoint_down();
                 reason = Some(other.to_string());
                 break 'batches;
             }
@@ -1283,6 +1317,7 @@ fn run(
         verification: CAVEAT,
         artifact_check: None,
         workers: None,
+        offline: endpoint_down,
         ..media_fields(&media)
     })
 }
@@ -1678,17 +1713,35 @@ fn configured_model(cfg: &Config) -> Result<String, EmbedOutcome> {
             // No hint: embeddings were switched off, which is a decision rather than a missing file.
             hint: None,
         }),
-        EmbeddingProvider::LocalModel | EmbeddingProvider::OpenAiCompatible => cfg
-            .embeddings
-            .model
-            .clone()
-            .ok_or(EmbedOutcome::ConfigurationDisabled {
-                key: "embeddings.model",
-                id: None,
-                // The key is genuinely absent here, so there is no install that completes the configuration; the
-                // sentence stays short and the strict-config refusal is where a typo gets caught.
-                hint: None,
-            }),
+        // The endpoint's vectors live under an id derived from its model, width and prefixes, never under the server's model
+        // name itself (`endpoint::EndpointSpec::model_id`). `Config::load` refuses a missing model or width, so the refusal
+        // here is for a configuration built in memory, and it names whichever key is absent.
+        EmbeddingProvider::OpenAiCompatible => {
+            match crate::endpoint::EndpointSpec::from_config(&cfg.embeddings) {
+                Some(spec) => Ok(spec.model_id()),
+                None => Err(EmbedOutcome::ConfigurationDisabled {
+                    key: if cfg.embeddings.model.is_none() {
+                        "embeddings.model"
+                    } else {
+                        "embeddings.dim"
+                    },
+                    id: None,
+                    hint: None,
+                }),
+            }
+        }
+        EmbeddingProvider::LocalModel => {
+            cfg.embeddings
+                .model
+                .clone()
+                .ok_or(EmbedOutcome::ConfigurationDisabled {
+                    key: "embeddings.model",
+                    id: None,
+                    // The key is genuinely absent here, so there is no install that completes the configuration; the
+                    // sentence stays short and the strict-config refusal is where a typo gets caught.
+                    hint: None,
+                })
+        }
     }
 }
 

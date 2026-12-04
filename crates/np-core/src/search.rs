@@ -820,6 +820,10 @@ pub enum RankNote {
     /// because a model on disk writes no vectors by itself: `np embed` (or `np setup`) owes the index its rows. Saying so here is
     /// the difference between "search downloaded 309 MB for nothing" and a reader who knows what the next call is for.
     ArtifactFetched,
+    /// The query was to be embedded by an `openai-compatible` endpoint and the endpoint is down: no HTTP answer, or a 5xx
+    /// ([`crate::embed::EmbedError::endpoint_down`]). `--json` carries `offline:true` beside it, as for a fetch that met no
+    /// network — one outage, two network callers. Hybrid answers from keywords; a 401 or a malformed answer is not this note.
+    EndpointUnreachable,
 }
 
 /// The whole sentence for a build that can fetch: which doors this reader can actually walk through — because a
@@ -917,6 +921,14 @@ const ARTIFACT_FETCHED_SENTENCE: &str = concat!(
     "run `np embed` (or `np setup`) to write the vectors, then this query has its semantic half"
 );
 
+/// One sentence in every build: the endpoint is reached through `fetch`'s client, but the advice — start the server, or
+/// search by keyword — names no command a build could lack. No host: which server is down is the operator's to know from
+/// `NP_EMBED_BASE_URL`, and this text lands in a client's UI.
+const ENDPOINT_UNREACHABLE_SENTENCE: &str = concat!(
+    "the embedding endpoint could not be reached: ranked by keyword only \u{2014} ",
+    "start the server `NP_EMBED_BASE_URL` names, or search by keyword (`np search --mode keyword`)"
+);
+
 impl RankNote {
     /// The one sentence per cause. Spelled here rather than at the print site so text output and `--json` cannot disagree
     /// about what was missing, and a future third variant has to be worded once.
@@ -932,6 +944,7 @@ impl RankNote {
             Self::FetchOffline => FETCH_OFFLINE_SENTENCE,
             Self::FetchDisabled => FETCH_DISABLED_SENTENCE,
             Self::ArtifactFetched => ARTIFACT_FETCHED_SENTENCE,
+            Self::EndpointUnreachable => ENDPOINT_UNREACHABLE_SENTENCE,
         }
     }
 
@@ -950,6 +963,7 @@ impl RankNote {
             Self::FetchOffline => "fetch-offline",
             Self::FetchDisabled => "fetch-disabled",
             Self::ArtifactFetched => "artifact-fetched",
+            Self::EndpointUnreachable => "endpoint-unreachable",
         }
     }
 
@@ -969,7 +983,7 @@ impl RankNote {
             Self::ProviderDisabled => crate::diagnostics::rule::PROVIDER_DISABLED,
             Self::ModelNotInstalled => crate::diagnostics::rule::MODEL_NOT_INSTALLED,
             Self::ArtifactMissing => crate::diagnostics::rule::ARTIFACT_MISSING,
-            Self::FetchOffline => crate::diagnostics::rule::OFFLINE,
+            Self::FetchOffline | Self::EndpointUnreachable => crate::diagnostics::rule::OFFLINE,
             Self::FetchDisabled => crate::diagnostics::rule::FETCH_DISABLED,
             Self::ArtifactFetched => crate::diagnostics::rule::ARTIFACT_FETCHED,
         }

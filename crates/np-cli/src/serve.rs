@@ -750,6 +750,9 @@ fn status(params: &Value, ch: &crate::serve_channel::Channel<'_>) -> Result<Valu
         "queued": ch.session().queued(),
         // Model ids whose weights this server holds resident between requests, as the worker last reported them.
         "models_held": ch.session().held(),
+        // Which provider the config names and, for an endpoint, whether its two variables are set in this server's environment —
+        // booleans, never values. Read from config on every call, so an `embeddings.enable` is visible on the next status.
+        "embedding_provider": crate::commands::embeddings::embedding_provider_json(&config),
         // Tested for the file, then opened — in that order. `Db::open` creates directories and an empty database, so a
         // check afterwards could not un-mint the thing this function promises not to make.
         "last_scan": if config.workspace_db(&workspace).is_file() {
@@ -824,6 +827,17 @@ fn models_warm(params: &Value) -> Result<Value, ServeError> {
     )
     .map_err(refused)?;
     let embedder = match resolved.state {
+        // The endpoint keeps its own model resident; there are no weights here to load, and saying `loaded: false` with the
+        // reason is truer than a load time for work that did not happen.
+        crate::commands::embed::ProviderState::Ready(provider)
+            if cfg.embeddings.provider == np_core::config::EmbeddingProvider::OpenAiCompatible =>
+        {
+            json!({
+                "model": provider.model_id(),
+                "loaded": false,
+                "note": "vectors come from the embedding endpoint, which holds its own model; nothing loads in np",
+            })
+        }
         crate::commands::embed::ProviderState::Ready(provider) => {
             let mut object = json!({ "model": provider.model_id() });
             match crate::commands::hold::warm_embedder() {
@@ -902,7 +916,7 @@ fn models_list(params: &Value) -> Result<Value, ServeError> {
     let workspace = workspace_of(params)?;
     let config = crate::commands::common::load_config().map_err(refused)?;
     let db = crate::commands::common::workspace_db(&config, &workspace).map_err(refused)?;
-    Ok(match np_core::models::list(&db, &config, &workspace) {
+    let mut document = match np_core::models::list(&db, &config, &workspace) {
         Ok(listing) => crate::commands::models::listing_json(
             &listing.models,
             &listing.fetching,
@@ -926,7 +940,10 @@ fn models_list(params: &Value) -> Result<Value, ServeError> {
             )
         }
         Err(err) => return Err(refused(err)),
-    })
+    };
+    // The same helper `np models list --json` prints through, so the two answers stay one document.
+    document = crate::commands::models::listing_with_provider(document, &config);
+    Ok(document)
 }
 
 /// **"May np download the embedding model?" — someone said yes, so say it to the config file.**
@@ -941,7 +958,12 @@ fn models_list(params: &Value) -> Result<Value, ServeError> {
 /// `pinned` and the terminal prompt) so consent is informed, and the download happens where it was placed: at the first `embed`,
 /// announced, digest-checked. A method that downloaded on the click that only *allowed* a download would be a different
 /// product.
+///
+/// **`provider: "openai-compatible"`** (with `model`, `dim`, and optionally `prefix_doc` / `prefix_query`) writes an endpoint
+/// configuration instead (ADR 0012). There is nothing to price or fetch, so `fetch` is `null` and the answer adds `endpoint`.
+/// The server's address and key are not parameters and cannot become config: they are read from this process's environment.
 fn embeddings_enable(params: &Value) -> Result<Value, ServeError> {
+    let invalid = |message: String| ServeError::fault(Fault::INVALID_PARAMS, message);
     let model = match params.get("model") {
         None | Some(Value::Null) => {
             return Err(ServeError::fault(
@@ -956,16 +978,49 @@ fn embeddings_enable(params: &Value) -> Result<Value, ServeError> {
             ))
         }
         Some(Value::String(id)) => id.clone(),
-        Some(other) => {
-            return Err(ServeError::fault(
-                Fault::INVALID_PARAMS,
-                format!("\"model\" must be a string, not {other}"),
-            ))
+        Some(other) => return Err(invalid(format!("\"model\" must be a string, not {other}"))),
+    };
+    refuse_unknown_keys(
+        params,
+        &["model", "provider", "dim", "prefix_doc", "prefix_query"],
+    )?;
+    // The optional strings share one rule: absent and null mean "not given", anything but a string is the caller's mistake.
+    let text = |key: &str| -> Result<Option<String>, ServeError> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.clone())),
+            Some(other) => Err(invalid(format!("\"{key}\" must be a string, not {other}"))),
         }
     };
-    refuse_unknown_keys(params, &["model"])?;
+    let provider = text("provider")?;
+    let prefix_doc = text("prefix_doc")?;
+    let prefix_query = text("prefix_query")?;
+    let dim = match params.get("dim") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .and_then(|dim| u16::try_from(dim).ok())
+                .filter(|dim| *dim > 0)
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "\"dim\" must be a whole number from 1 to 65535, not {value}"
+                    ))
+                })?,
+        ),
+    };
+    // The base URL and the key are never parameters (ADR 0012): they come from np's environment, set by whoever started
+    // `np serve`, so an unknown-key refusal above is also the refusal for a client that tries to send one.
+    let target = crate::commands::embeddings::enable_target(
+        provider.as_deref(),
+        &model,
+        dim,
+        prefix_doc.as_deref(),
+        prefix_query.as_deref(),
+    )
+    .map_err(invalid)?;
     crate::commands::embeddings::embeddings_apply(
-        np_core::config_write::EmbeddingsTarget::On { model: &model },
+        target,
         np_core::config_write::WriteSurface::Serve,
     )
     .map(|outcome| outcome.document)

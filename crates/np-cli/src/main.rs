@@ -327,10 +327,23 @@ fn main() -> ExitCode {
             .map_err(Into::into)
             .and_then(|query| commands::items::items_run(&workspace, &query, json)),
         Command::Embeddings { command } => match command {
-            EmbeddingsCommand::Enable { id, json } => commands::embeddings::embeddings_run(
-                np_core::config_write::EmbeddingsTarget::On { model: &id },
+            EmbeddingsCommand::Enable {
+                id,
+                provider,
+                dim,
+                prefix_doc,
+                prefix_query,
                 json,
-            ),
+            } => match commands::embeddings::enable_target(
+                provider.as_deref(),
+                &id,
+                dim,
+                prefix_doc.as_deref(),
+                prefix_query.as_deref(),
+            ) {
+                Ok(target) => commands::embeddings::embeddings_run(target, json),
+                Err(refusal) => Err(refusal.into()),
+            },
             EmbeddingsCommand::Disable { json } => commands::embeddings::embeddings_run(
                 np_core::config_write::EmbeddingsTarget::Off,
                 json,

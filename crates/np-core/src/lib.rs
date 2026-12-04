@@ -24,6 +24,7 @@ pub mod db;
 pub mod diagnostics;
 pub mod embed;
 pub mod embed_run;
+pub mod endpoint;
 pub mod fetch;
 pub mod hash;
 pub mod index_names;

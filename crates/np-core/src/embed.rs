@@ -4,10 +4,10 @@
 //! `embeddings.provider = "none"`, the default, and
 //! [`LocalModelProvider`] behind `embeddings.provider = "local-model"` — the API of a local inference
 //! runtime, without one inside it yet.
-//! Deliberately absent, and absent in this round rather than in this design: no HTTP client, no model
-//! loader, no weight file, no base URL, no key. Those arrive with the providers that need them, and
-//! until one does, nothing reachable from `np_core::scan` can contact anything — which is the property behind the hard rule
-//! this module keeps: "No LLM, no network in the indexing path".
+//! Deliberately absent from this module: an HTTP client, a model loader, a weight file, a base URL, a key. Those live with
+//! the providers that need them — the endpoint provider in [`crate::endpoint`], the runtime in `local_model` — and nothing
+//! reachable from `np_core::scan` constructs either, which is the property behind the hard rule this module keeps: "No LLM,
+//! no network in the indexing path".
 //!
 //! Four names carry the whole contract:
 //!
@@ -222,8 +222,10 @@ impl ArtifactCheck {
 ///
 /// - **input-free**: none formats note text into its message. A vault is private and an error log outlives
 ///   the run;
-/// - **secret-free**: no endpoint, host, port or credential. An artifact path is neither — it names a file
-///   this program wrote under the data dir, and naming it is what makes the refusal actionable, exactly as
+/// - **secret-free**: no credential, and no URL beyond its host. The `Endpoint*` variants name the endpoint's host (with its
+///   port) because "which server refused" is the one fact a person needs to act on, and it is not a secret under ADR 0012;
+///   the key, the userinfo, the path and the query string never reach a message. An artifact path is not a secret either —
+///   it names a file this program wrote under the data dir, and naming it is what makes the refusal actionable, exactly as
 ///   [`crate::models::ModelError`] does for the same file.
 #[derive(Debug, thiserror::Error)]
 pub enum EmbedError {
@@ -440,6 +442,67 @@ pub enum EmbedError {
         /// What this file hashes to now.
         found: String,
     },
+    /// `provider = "openai-compatible"` and `NP_EMBED_BASE_URL` does not name a server this provider can call: unset, empty,
+    /// not `http(s)://host…`, or carrying userinfo, a query string or a fragment. `reason` is one of this crate's own
+    /// sentences and never quotes the value, which may hold exactly the secret the rule exists to keep out of logs.
+    #[error(
+        "embeddings.provider = \"openai-compatible\" needs NP_EMBED_BASE_URL in np's environment: {reason}"
+    )]
+    EndpointUnconfigured {
+        /// Which rule the variable broke.
+        reason: &'static str,
+    },
+    /// The request never got an HTTP answer: the name did not resolve, the connection was refused, TLS failed, or the server
+    /// stopped answering inside the timeout. A down server is this variant, and search falls back to keywords on it.
+    #[error("the embedding endpoint at {host} could not be reached: {class}")]
+    EndpointUnreachable {
+        /// The URL's host and port, nothing else of it.
+        host: String,
+        /// One of this crate's labels for the transport failure — never the client's own text, which names the full URL.
+        class: &'static str,
+    },
+    /// HTTP 401 or 403: the server is up and does not accept this request's credentials. Not a fallback case, because a
+    /// wrong key hidden behind keyword results is a setup mistake nobody would notice.
+    #[error(
+        "the embedding endpoint at {host} refused the request with HTTP {status}: check NP_EMBED_API_KEY in np's environment"
+    )]
+    EndpointRefused {
+        /// The URL's host and port.
+        host: String,
+        /// 401 or 403.
+        status: u16,
+    },
+    /// Any other answer outside 2xx, including a redirect, which this provider does not follow: a hop could carry the
+    /// bearer header to a host nobody configured.
+    #[error("the embedding endpoint at {host} answered HTTP {status}")]
+    EndpointStatus {
+        /// The URL's host and port.
+        host: String,
+        /// The status code.
+        status: u16,
+    },
+    /// A 2xx body that is not an embeddings response this provider can store. `what` is one of this crate's sentences,
+    /// with counts at most — never the body, which could echo note text back.
+    #[error("the embedding endpoint at {host} answered with something that is not an embeddings response: {what}")]
+    EndpointMalformed {
+        /// The URL's host and port.
+        host: String,
+        /// Which part of the answer was wrong.
+        what: String,
+    },
+}
+
+impl EmbedError {
+    /// Whether this refusal means "the endpoint is down" rather than "the endpoint is wrong": no HTTP answer at all, or a
+    /// 5xx, which is what a proxy in front of a stopped server answers. Search falls back to keywords on these and refuses on
+    /// everything else, so a wrong key or a wrong model name is never hidden behind a keyword list.
+    pub fn endpoint_down(&self) -> bool {
+        match self {
+            Self::EndpointUnreachable { .. } => true,
+            Self::EndpointStatus { status, .. } => *status >= 500,
+            _ => false,
+        }
+    }
 }
 
 /// Why a provider cannot encode an image, spelled as the two sentences a report can print.

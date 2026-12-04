@@ -84,6 +84,9 @@ impl Workspace {
         // explicitly on its own `Command`, which is also how the reader learns the case depends on it.
         cmd.env_remove("NP_MODELS_BASE_URL");
         cmd.env_remove("NP_NO_AUTO_FETCH");
+        // The endpoint provider reads these two; a developer's own server must never answer a case that did not start one.
+        cmd.env_remove("NP_EMBED_BASE_URL");
+        cmd.env_remove("NP_EMBED_API_KEY");
         cmd.args(args);
         cmd
     }
@@ -5066,5 +5069,237 @@ fn np_items_prints_tasks_by_note_and_refuses_a_bad_filter() {
             "{args:?}: {}",
             refused.stderr()
         );
+    }
+}
+
+/// **F53: vectors from a self-hosted endpoint**, driven through the real binary against a server this test starts on
+/// `127.0.0.1`. Nothing leaves the machine; the address reaches `np` only through `NP_EMBED_BASE_URL` on the child's
+/// environment, exactly as an operator would set it.
+#[cfg(feature = "fetch")]
+mod endpoint {
+    use super::{run, workspace, Workspace};
+    use serde_json::{json, Value};
+    use std::fs;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    const CONFIG: &str =
+        "[embeddings]\nprovider = \"openai-compatible\"\nmodel = \"Fake/Model\"\ndim = 3\n\
+                          prefix_doc = \"passage: \"\nprefix_query = \"query: \"\n";
+
+    /// A loopback server that records every `input` it is sent and answers with a vector pointing one way for text that
+    /// mentions `zebracorn` and another way for everything else, so a semantic search has one right answer.
+    struct Fake {
+        port: u16,
+        inputs: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Fake {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("test setup: bind loopback");
+            let port = listener.local_addr().expect("test setup: addr").port();
+            let inputs = Arc::new(Mutex::new(Vec::new()));
+            let log = Arc::clone(&inputs);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let Some(body) = read_body(&mut stream) else {
+                        continue;
+                    };
+                    let texts: Vec<String> = body["input"]
+                        .as_array()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| item.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    log.lock().expect("log").extend(texts.iter().cloned());
+                    let data: Vec<Value> = texts
+                        .iter()
+                        .enumerate()
+                        .map(|(index, text)| {
+                            let embedding = if text.contains("zebracorn") {
+                                [1.0, 0.0, 0.1]
+                            } else {
+                                [0.0, 1.0, 0.1]
+                            };
+                            json!({ "index": index, "embedding": embedding })
+                        })
+                        .collect();
+                    let reply = json!({ "data": data }).to_string();
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        reply.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(reply.as_bytes());
+                }
+            });
+            Self { port, inputs }
+        }
+
+        fn base(&self) -> String {
+            format!("http://127.0.0.1:{}/v1", self.port)
+        }
+    }
+
+    fn read_body(stream: &mut std::net::TcpStream) -> Option<Value> {
+        let mut reader = BufReader::new(stream.try_clone().ok()?);
+        let mut length = 0usize;
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).ok()?;
+            let header = header.trim_end();
+            if header.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().ok()?;
+                }
+            }
+        }
+        let mut body = vec![0u8; length];
+        reader.read_exact(&mut body).ok()?;
+        serde_json::from_slice(&body).ok()
+    }
+
+    /// A port nobody listens on: bound, read, released.
+    fn closed_base() -> String {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("test setup: a free port")
+            .port();
+        format!("http://127.0.0.1:{port}/v1")
+    }
+
+    fn scanned_workspace() -> Workspace {
+        let ws = workspace();
+        fs::write(
+            ws.root.join("zebra.md"),
+            "# Zebra\n\nThe zebracorn grazes here.\n",
+        )
+        .expect("test setup: note");
+        ws.write_user_config(CONFIG);
+        run(&mut ws.command(&["scan"])).assert_success();
+        ws
+    }
+
+    #[test]
+    fn embed_and_search_round_trip_through_the_endpoint_with_each_prefix_once() {
+        let fake = Fake::start();
+        let ws = scanned_workspace();
+        let embedded = run(ws
+            .command(&["embed", "--json"])
+            .env("NP_EMBED_BASE_URL", fake.base()));
+        embedded.assert_success();
+        let report: Value = serde_json::from_str(&embedded.stdout()).expect("one JSON document");
+        assert!(report["embedded"].as_u64().unwrap_or(0) > 0, "{report}");
+        let model = report["model"].as_str().unwrap_or_default().to_string();
+        assert!(
+            model.starts_with(np_core::endpoint::ID_PREFIX),
+            "vectors live under the derived id: {model}"
+        );
+        assert_eq!(report["offline"], json!(false));
+
+        let mut search = ws.command_without_operand(&["search", "--json", "--mode", "semantic"]);
+        search
+            .arg(&ws.root)
+            .arg("zebracorn")
+            .env("NP_EMBED_BASE_URL", fake.base());
+        let searched = run(&mut search);
+        searched.assert_success();
+        let document: Value = serde_json::from_str(&searched.stdout()).expect("one JSON document");
+        assert_eq!(document["hits"][0]["path"], "zebra.md", "{document}");
+
+        let inputs = fake.inputs.lock().expect("log").clone();
+        assert!(
+            inputs.iter().any(|input| input == "query: zebracorn"),
+            "the query carries its prefix once: {inputs:?}"
+        );
+        for input in &inputs {
+            assert!(
+                input.starts_with("passage: ") || input.starts_with("query: "),
+                "every input is dressed: {input:?}"
+            );
+            assert!(
+                !input.contains("passage: passage: "),
+                "never twice: {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hybrid_search_with_the_endpoint_down_answers_from_keywords_and_says_offline() {
+        let fake = Fake::start();
+        let ws = scanned_workspace();
+        run(ws.command(&["embed"]).env("NP_EMBED_BASE_URL", fake.base())).assert_success();
+
+        let mut search = ws.command_without_operand(&["search", "--json"]);
+        search
+            .arg(&ws.root)
+            .arg("zebracorn")
+            .env("NP_EMBED_BASE_URL", closed_base());
+        let searched = run(&mut search);
+        searched.assert_success();
+        let document: Value = serde_json::from_str(&searched.stdout()).expect("one JSON document");
+        assert_eq!(document["offline"], json!(true), "{document}");
+        assert_eq!(document["reason"], "endpoint-unreachable", "{document}");
+        assert_eq!(document["semantic_used"], json!(false));
+        assert_eq!(
+            document["hits"][0]["path"], "zebra.md",
+            "the keyword half still answers"
+        );
+
+        // Asked for meanings only, the same outage is a refusal: there is nothing to fall back on.
+        let mut semantic = ws.command_without_operand(&["search", "--mode", "semantic"]);
+        semantic
+            .arg(&ws.root)
+            .arg("zebracorn")
+            .env("NP_EMBED_BASE_URL", closed_base());
+        let refused = run(&mut semantic);
+        assert_eq!(refused.code(), 1, "{}", refused.stderr());
+        assert!(
+            refused.stderr().contains("could not be reached"),
+            "{}",
+            refused.stderr()
+        );
+    }
+
+    #[test]
+    fn an_embed_with_the_endpoint_down_writes_nothing_and_says_offline() {
+        let ws = scanned_workspace();
+        let failed = run(ws
+            .command(&["embed", "--json"])
+            .env("NP_EMBED_BASE_URL", closed_base()));
+        assert_eq!(failed.code(), 1, "{}", failed.stderr());
+        let report: Value = serde_json::from_str(&failed.stdout()).expect("one JSON document");
+        assert_eq!(report["offline"], json!(true), "{report}");
+        assert_eq!(report["embedded"], json!(0));
+    }
+
+    #[test]
+    fn a_missing_base_url_is_a_refusal_that_names_the_variable() {
+        let ws = scanned_workspace();
+        for args in [&["embed"][..], &["search", "--mode", "hybrid"][..]] {
+            let mut cmd = ws.command_without_operand(args);
+            cmd.arg(&ws.root);
+            if args[0] == "search" {
+                cmd.arg("zebracorn");
+            }
+            let failed = run(&mut cmd);
+            assert_eq!(failed.code(), 1, "{args:?}: {}", failed.stderr());
+            assert!(
+                failed.stderr().contains("NP_EMBED_BASE_URL"),
+                "{args:?}: {}",
+                failed.stderr()
+            );
+            assert!(!failed.stderr().contains("panicked"), "{}", failed.stderr());
+        }
     }
 }

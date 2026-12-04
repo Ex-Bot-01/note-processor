@@ -60,6 +60,8 @@ impl Setup {
                 threads: np_core::config::ThreadCount::Auto,
                 query_threads: np_core::config::ThreadCount::Auto,
                 log_level: None,
+                prefix_doc: String::new(),
+                prefix_query: String::new(),
             },
             ..Config::default()
         }
@@ -854,6 +856,8 @@ fn provider_none_is_configuration_disabled_and_reads_nothing() {
             threads: np_core::config::ThreadCount::Auto,
             query_threads: np_core::config::ThreadCount::Auto,
             log_level: None,
+            prefix_doc: String::new(),
+            prefix_query: String::new(),
         },
         ..setup.cfg()
     };
@@ -928,6 +932,8 @@ fn provider_none_still_refuses_without_an_install_hint() {
             threads: np_core::config::ThreadCount::Auto,
             query_threads: np_core::config::ThreadCount::Auto,
             log_level: None,
+            prefix_doc: String::new(),
+            prefix_query: String::new(),
         },
         ..setup.cfg()
     };
@@ -1287,6 +1293,8 @@ fn every_report_carries_the_caveat_line() {
             threads: np_core::config::ThreadCount::Auto,
             query_threads: np_core::config::ThreadCount::Auto,
             log_level: None,
+            prefix_doc: String::new(),
+            prefix_query: String::new(),
         },
         ..setup.cfg()
     };

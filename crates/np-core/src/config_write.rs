@@ -2,7 +2,7 @@
 //!
 //! Until now every surface read config and none wrote it, so an application that had just been told *yes, download the
 //! embedding model* had one move left: open np's TOML and edit it from outside. That is a caller re-implementing this module's
-//! own rules badly — `provider = "openai-compatible"` refused in our words, `local-model` without a model refused, every
+//! own rules badly — `openai-compatible` without a width refused, `local-model` without a model refused, every
 //! unknown key refused on sight — and the failure mode of getting them wrong is silent: an `[embeddings]` section that
 //! resolves to nothing embeds zero notes and answers *success*. So np writes the file, and says what it changed.
 //!
@@ -29,6 +29,12 @@ use crate::pins;
 pub const KEY_PROVIDER: &str = "embeddings.provider";
 /// The model half of `[embeddings]`.
 pub const KEY_MODEL: &str = "embeddings.model";
+/// The width, written by an endpoint enable, and by a local enable that has to undo an endpoint's width.
+pub const KEY_DIM: &str = "embeddings.dim";
+/// The endpoint's passage prefix.
+pub const KEY_PREFIX_DOC: &str = "embeddings.prefix_doc";
+/// The endpoint's query prefix.
+pub const KEY_PREFIX_QUERY: &str = "embeddings.prefix_query";
 
 /// The comment prefix that marks a line as np's own provenance note. Recognised on rewrite so enabling twice leaves one such
 /// line rather than one per click — the same reason `changed: []` writes nothing.
@@ -43,6 +49,19 @@ pub enum EmbeddingsTarget<'a> {
     On {
         /// A model id this build pins ([`pins::identity`]). Anything else refuses.
         model: &'a str,
+    },
+    /// Turn embeddings on through a self-hosted `openai-compatible` server (ADR 0012). Writes `provider`, `model`, `dim` and
+    /// both prefixes; an empty prefix is the default, so it clears one written earlier. **The base URL and the key are not
+    /// here and cannot be**: they are environment-only, and this module writes a file.
+    Endpoint {
+        /// The name the server knows its model by.
+        model: &'a str,
+        /// The width the server answers with.
+        dim: u16,
+        /// Prepended to every passage.
+        prefix_doc: &'a str,
+        /// Prepended to every query.
+        prefix_query: &'a str,
     },
     /// Turn embeddings off: `provider = "none"`, and **`embeddings.model` is left exactly where it is**. Revoking consent to
     /// download is not a licence to erase which model was chosen; the file stays one key away from being on again, which is
@@ -72,6 +91,7 @@ fn refused(message: String) -> ConfigError {
 /// exist, and a drift here would write a value [`crate::config`] refuses to load — which the reload check below would catch,
 /// loudly, on every call. `provider_spellings_match_the_loader` fails first if they ever separate.
 const PROVIDER_LOCAL_MODEL: &str = "local-model";
+const PROVIDER_ENDPOINT: &str = "openai-compatible";
 const PROVIDER_NONE: &str = "none";
 
 /// Which optional build-time capabilities a write must respect.
@@ -85,6 +105,8 @@ const PROVIDER_NONE: &str = "none";
 pub struct Runtime {
     /// Whether this binary was built with `local-model`, and so can embed anything.
     pub local_model: bool,
+    /// Whether this binary has the HTTP client (`fetch`), and so can call an embedding endpoint.
+    pub endpoint: bool,
 }
 
 impl Runtime {
@@ -92,6 +114,7 @@ impl Runtime {
     pub fn of_this_build() -> Self {
         Self {
             local_model: cfg!(feature = "local-model"),
+            endpoint: cfg!(feature = "fetch"),
         }
     }
 }
@@ -143,7 +166,7 @@ pub fn set_embeddings_in(
     runtime: &Runtime,
     surface: WriteSurface,
 ) -> Result<EmbeddingsWrite, ConfigError> {
-    let (wanted_provider, wanted_value, wanted_model, all_keys) = match target {
+    let wants: Vec<Want<'_>> = match target {
         EmbeddingsTarget::On { model } => {
             if !runtime.local_model {
                 return Err(refused(
@@ -153,7 +176,7 @@ pub fn set_embeddings_in(
                         .to_string(),
                 ));
             }
-            if pins::identity(model).is_none() {
+            let Some(pin) = pins::identity(model) else {
                 let pinned: Vec<&str> = pins::PINNED_IDENTITIES
                     .iter()
                     .map(|pinned| pinned.id)
@@ -171,20 +194,37 @@ pub fn set_embeddings_in(
                             .join(", ")
                     }
                 )));
-            }
-            (
-                PROVIDER_LOCAL_MODEL,
-                EmbeddingProvider::LocalModel,
-                Some(model),
-                vec![KEY_PROVIDER.to_string(), KEY_MODEL.to_string()],
-            )
+            };
+            vec![
+                Want::Provider(EmbeddingProvider::LocalModel),
+                Want::Model(model),
+                // A `dim` left by an endpoint configuration would make the next `embed` refuse a width mismatch this call
+                // created, so it is rewritten to the pin's width — and only when the file holds a different one.
+                Want::DimIfSet(pin.dim),
+            ]
         }
-        EmbeddingsTarget::Off => (
-            PROVIDER_NONE,
-            EmbeddingProvider::None,
-            None,
-            vec![KEY_PROVIDER.to_string()],
-        ),
+        EmbeddingsTarget::Endpoint {
+            model,
+            dim,
+            prefix_doc,
+            prefix_query,
+        } => {
+            if !runtime.endpoint {
+                return Err(refused(
+                    "this build has no HTTP client (`fetch` was compiled out): enabling an embedding endpoint would write \
+                     a provider that cannot call anything. Rebuild with the default features, or leave embeddings off"
+                        .to_string(),
+                ));
+            }
+            vec![
+                Want::Provider(EmbeddingProvider::OpenAiCompatible),
+                Want::Model(model),
+                Want::Dim(dim),
+                Want::PrefixDoc(prefix_doc),
+                Want::PrefixQuery(prefix_query),
+            ]
+        }
+        EmbeddingsTarget::Off => vec![Want::Provider(EmbeddingProvider::None)],
     };
 
     // **A file that does not load today is refused, not edited.** This also refuses a config whose `data_dir` neither
@@ -216,16 +256,12 @@ pub fn set_embeddings_in(
     // `none` by default, so **disabling on an installation that has no config writes no file at all**. Creating a TOML to say
     // the thing that happens anyway would be exactly the byte-nobody-asked-for this module refuses elsewhere.
     let effective = current.unwrap_or_default();
-    let changed: Vec<String> = all_keys
-        .into_iter()
-        .filter(|key| match key.as_str() {
-            KEY_PROVIDER => effective.embeddings.provider != wanted_value,
-            _ => match wanted_model {
-                Some(model) => effective.embeddings.model.as_deref() != Some(model),
-                None => false, // disabling does not clear the model, so it never "changes" it
-            },
-        })
+    // Disabling lists only the provider, so it never "changes" the model: that key is left where it is.
+    let to_write: Vec<&Want<'_>> = wants
+        .iter()
+        .filter(|want| want.differs(&effective))
         .collect();
+    let changed: Vec<String> = to_write.iter().map(|want| want.key().to_string()).collect();
     if changed.is_empty() {
         return Ok(EmbeddingsWrite {
             changed,
@@ -234,22 +270,15 @@ pub fn set_embeddings_in(
     }
 
     let text = existing.clone().unwrap_or_default();
-    let rewritten = rewrite_embeddings(
-        &text,
-        wanted_provider,
-        wanted_model,
-        &changed,
-        target,
-        surface,
-    );
+    let rewritten = rewrite_embeddings(&text, &to_write, target, surface);
+    // What the reload must show: every key this call names resolving to what it asked for, written or not.
+    let agrees = |loaded: &Config| wants.iter().all(|want| !want.differs(loaded));
 
     // **Publish into a sibling temp file and load *it* — that is the validation seam.** A cross-device rename would copy
     // rather than link, so the temp lives in the same directory by construction; and if the bytes are wrong the real file is
     // still exactly what it was.
     let temp = temporary_sibling(path);
-    write_and_load(&temp, &rewritten, |loaded| {
-        matches_provider(loaded, wanted_provider) && matches_model(loaded, wanted_model)
-    })?;
+    write_and_load(&temp, &rewritten, agrees)?;
 
     std::fs::rename(&temp, path).map_err(|err| {
         let _ = std::fs::remove_file(&temp);
@@ -259,15 +288,10 @@ pub fn set_embeddings_in(
     // **Read it back.** A rule added later that rejects what this writer wrote shows up here rather than as a config
     // that silently stops loading, and the previous bytes go back before anything is reported.
     match Config::load(Some(path)) {
-        Ok(loaded)
-            if matches_provider(&loaded, wanted_provider)
-                && matches_model(&loaded, wanted_model) =>
-        {
-            Ok(EmbeddingsWrite {
-                changed,
-                persisted_to: Some(path.to_path_buf()),
-            })
-        }
+        Ok(loaded) if agrees(&loaded) => Ok(EmbeddingsWrite {
+            changed,
+            persisted_to: Some(path.to_path_buf()),
+        }),
         other => {
             let detail = match other {
                 Err(err) => err.to_string(),
@@ -294,22 +318,67 @@ pub fn set_embeddings_in(
     }
 }
 
-/// Whether the loaded config names the provider we meant. Compared through [`EmbeddingProvider`], because that enum is what
-/// every run branches on — a string compare here would be a second source of truth about what "on" means.
-fn matches_provider(loaded: &Config, wanted: &str) -> bool {
-    let expected = match wanted {
-        PROVIDER_LOCAL_MODEL => EmbeddingProvider::LocalModel,
-        _ => EmbeddingProvider::None,
-    };
-    loaded.embeddings.provider == expected
+/// One `[embeddings]` key a call wants to hold a value afterwards.
+///
+/// Comparisons go through the loaded [`Config`] rather than the file's text, because that is what every run branches on — a
+/// string compare would be a second source of truth about what "on" means, and it is what lets `changed` be computed per key
+/// against what the file *resolves to*.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Want<'a> {
+    Provider(EmbeddingProvider),
+    Model(&'a str),
+    Dim(u16),
+    /// `dim` must be this width **if the file sets one**: an absent `dim` already means "the row's width" to a local run, so
+    /// writing the pin's number into a file that never named one would be a byte nobody asked for.
+    DimIfSet(u16),
+    PrefixDoc(&'a str),
+    PrefixQuery(&'a str),
 }
 
-/// Whether the loaded config names the model we meant. `None` means this call had no opinion: **disabling does not clear
-/// `embeddings.model`**, so a reload that still carries one is the intended result.
-fn matches_model(loaded: &Config, wanted: Option<&str>) -> bool {
-    match wanted {
-        Some(model) => loaded.embeddings.model.as_deref() == Some(model),
-        None => true,
+impl Want<'_> {
+    /// The key as `changed` lists it.
+    fn key(&self) -> &'static str {
+        match self {
+            Self::Provider(_) => KEY_PROVIDER,
+            Self::Model(_) => KEY_MODEL,
+            Self::Dim(_) | Self::DimIfSet(_) => KEY_DIM,
+            Self::PrefixDoc(_) => KEY_PREFIX_DOC,
+            Self::PrefixQuery(_) => KEY_PREFIX_QUERY,
+        }
+    }
+
+    /// Whether `loaded` resolves this key to something else — the test for both "must be written" and "did not read back".
+    fn differs(&self, loaded: &Config) -> bool {
+        let embeddings = &loaded.embeddings;
+        match *self {
+            Self::Provider(provider) => embeddings.provider != provider,
+            Self::Model(model) => embeddings.model.as_deref() != Some(model),
+            Self::Dim(dim) => embeddings.dim != Some(dim),
+            Self::DimIfSet(dim) => embeddings.dim.is_some_and(|set| set != dim),
+            Self::PrefixDoc(prefix) => embeddings.prefix_doc != prefix,
+            Self::PrefixQuery(prefix) => embeddings.prefix_query != prefix,
+        }
+    }
+
+    /// The `(key, value)` pair as TOML writes it inside `[embeddings]`.
+    fn toml(&self) -> (&'static str, String) {
+        match *self {
+            Self::Provider(provider) => ("provider", quote(provider_spelling(provider))),
+            Self::Model(model) => ("model", quote(model)),
+            Self::Dim(dim) | Self::DimIfSet(dim) => ("dim", dim.to_string()),
+            Self::PrefixDoc(prefix) => ("prefix_doc", quote(prefix)),
+            Self::PrefixQuery(prefix) => ("prefix_query", quote(prefix)),
+        }
+    }
+}
+
+/// The provider spellings as TOML writes them — serde's rename table is the only other place these strings exist, and
+/// `provider_spellings_match_the_loader` fails first if they ever separate.
+fn provider_spelling(provider: EmbeddingProvider) -> &'static str {
+    match provider {
+        EmbeddingProvider::LocalModel => PROVIDER_LOCAL_MODEL,
+        EmbeddingProvider::OpenAiCompatible => PROVIDER_ENDPOINT,
+        EmbeddingProvider::None => PROVIDER_NONE,
     }
 }
 
@@ -376,9 +445,7 @@ fn temporary_sibling(path: &Path) -> PathBuf {
 /// `enable` leaves one line about a decision and not two about a click.
 fn rewrite_embeddings(
     text: &str,
-    provider: &str,
-    model: Option<&str>,
-    keys: &[String],
+    to_write: &[&Want<'_>],
     target: EmbeddingsTarget<'_>,
     surface: WriteSurface,
 ) -> String {
@@ -393,7 +460,7 @@ fn rewrite_embeddings(
     // changed twice, which is the same lie `changed: []` refuses to tell.
     lines.retain(|line| !line.trim_start().starts_with(PROVENANCE_PREFIX));
 
-    let wanted = wanted_keys(provider, model, keys);
+    let wanted: Vec<(&'static str, String)> = to_write.iter().map(|want| want.toml()).collect();
     let note = provenance(target, surface);
 
     match find_section(&lines, "embeddings") {
@@ -434,26 +501,8 @@ fn rewrite_embeddings(
     out
 }
 
-/// The `(key, value)` pairs this call writes, in file order: `provider` first because that is what turns the feature on.
-fn wanted_keys<'a>(
-    provider: &'a str,
-    model: Option<&'a str>,
-    keys: &[String],
-) -> Vec<(&'static str, String)> {
-    let mut out = Vec::new();
-    if keys.iter().any(|key| key == KEY_PROVIDER) {
-        out.push(("provider", quote(provider)));
-    }
-    if keys.iter().any(|key| key == KEY_MODEL) {
-        if let Some(model) = model {
-            out.push(("model", quote(model)));
-        }
-    }
-    out
-}
-
-/// A TOML basic string, escaped by `toml` itself rather than by hand — the id is pinned and therefore boring, and this module
-/// should still not be the place that decides a quote in a value is safe.
+/// A TOML basic string, escaped by `toml` itself rather than by hand — an endpoint model name or prefix is whatever the client
+/// sent, and this module should not be the place that decides a quote in a value is safe.
 fn quote(value: &str) -> String {
     toml::Value::String(value.to_string()).to_string()
 }
@@ -469,8 +518,12 @@ fn provenance(target: EmbeddingsTarget<'_>, surface: WriteSurface) -> String {
         (WriteSurface::Cli, EmbeddingsTarget::On { model }) => {
             format!("`np embeddings enable {model}`")
         }
+        // Prefixes stay out of the sentence: they are free text, and the keys below the comment already say what they are.
+        (WriteSurface::Cli, EmbeddingsTarget::Endpoint { model, dim, .. }) => {
+            format!("`np embeddings enable {model} --provider openai-compatible --dim {dim}`")
+        }
         (WriteSurface::Cli, EmbeddingsTarget::Off) => "`np embeddings disable`".to_string(),
-        (WriteSurface::Serve, EmbeddingsTarget::On { .. }) => {
+        (WriteSurface::Serve, EmbeddingsTarget::On { .. } | EmbeddingsTarget::Endpoint { .. }) => {
             "the `embeddings.enable` method over `np serve`".to_string()
         }
         (WriteSurface::Serve, EmbeddingsTarget::Off) => {
@@ -596,6 +649,10 @@ mod tests {
             toml::from_str(&format!("provider = {}", quote(PROVIDER_NONE)))
                 .expect("`none` is the spelling the loader takes");
         assert_eq!(off.provider, EmbeddingProvider::None);
+        let endpoint: crate::config::EmbeddingsConfig =
+            toml::from_str(&format!("provider = {}", quote(PROVIDER_ENDPOINT)))
+                .expect("`openai-compatible` is the spelling the loader takes");
+        assert_eq!(endpoint.provider, EmbeddingProvider::OpenAiCompatible);
     }
 
     #[test]

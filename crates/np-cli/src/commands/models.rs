@@ -541,13 +541,16 @@ pub(crate) fn models_list(workspace: &Path, json: bool) -> Result<(), Box<dyn Er
     match models::list(&db, &config, workspace) {
         Ok(listing) => {
             if json {
-                emit_json(&listing_json(
-                    &listing.models,
-                    &listing.fetching,
-                    &listing.unclaimed,
-                    listing.reranker.as_ref(),
-                    &pinned_json(&config),
-                    None,
+                emit_json(&listing_with_provider(
+                    listing_json(
+                        &listing.models,
+                        &listing.fetching,
+                        &listing.unclaimed,
+                        listing.reranker.as_ref(),
+                        &pinned_json(&config),
+                        None,
+                    ),
+                    &config,
                 ));
             } else {
                 print_listing(&listing);
@@ -560,13 +563,16 @@ pub(crate) fn models_list(workspace: &Path, json: bool) -> Result<(), Box<dyn Er
                 // person whose artifact directory is unreadable is exactly the one wondering what a re-fetch costs.
                 // No reranker section either: the directory could not be listed, so nothing about the bytes under it
                 // is known — including whether a reranker is there. `null` says "unknown here", which is what happened.
-                emit_json(&listing_json(
-                    &[],
-                    &[],
-                    &[],
-                    None,
-                    &pinned_json(&config),
-                    Some(&err.to_string()),
+                emit_json(&listing_with_provider(
+                    listing_json(
+                        &[],
+                        &[],
+                        &[],
+                        None,
+                        &pinned_json(&config),
+                        Some(&err.to_string()),
+                    ),
+                    &config,
                 ));
             }
             Err(err.into())
@@ -895,4 +901,16 @@ fn text_digest(sha256: &Option<String>) -> String {
         None => "NULL".to_string(),
         Some(hex) => hex.chars().take(DIGEST_TEXT_CHARS).collect(),
     }
+}
+
+/// `listing_json` plus `embedding_provider` — the form both `np models list --json` and serve's `models.list` print, so
+/// the two stay one document.
+pub(crate) fn listing_with_provider(mut listing: Value, config: &np_core::config::Config) -> Value {
+    if let Some(object) = listing.as_object_mut() {
+        object.insert(
+            "embedding_provider".to_string(),
+            crate::commands::embeddings::embedding_provider_json(config),
+        );
+    }
+    listing
 }
