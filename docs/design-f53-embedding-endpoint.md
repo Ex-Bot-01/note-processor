@@ -39,8 +39,8 @@ vectors are computed and the id they are stored under.
   - a count that is not one vector per input;
   - a vector whose width is not `embeddings.dim` (`EmbedError::DimensionMismatch`);
   - a component that is not finite.
-  Vectors are stored as the server returned them. Search ranks by cosine, so the server's normalisation does not change the
-  ranking.
+  Each vector is then scaled to unit length, because search compares unit vectors and refuses a query vector of any other
+  length, and servers differ on whether they normalise. A vector of zero length is refused as malformed.
 - **Errors**, one `EmbedError` variant per thing that went wrong:
 
   | Situation | Variant | Sentence carries |
@@ -104,7 +104,7 @@ answers the way it always does for that state.
   are never parameters. An unknown key is still refused, and so are `dim` or a prefix sent with `local-model`.
   `config_write` writes `provider`, `model`, `dim`, `prefix_doc` and `prefix_query` through the same validate-by-loading path.
   `changed` lists only keys whose resolved value moved. An omitted prefix means `""`, so it clears a prefix written earlier.
-  The answer gains one key, `endpoint: {base_url_set, api_key_set}`, which is present only for this provider. The endpoint
+  The answer gains one key, `endpoint: {model_id, dim, base_url_set, api_key_set}`, which is present only for this provider. The endpoint
   provider needs `fetch` and not `local-model`, so a build with the HTTP client can enable it without the runtime.
 - **A local enable over an endpoint config** also rewrites `dim` to the pin's width when the file holds a different one.
   Otherwise the next `embed` would refuse with a width mismatch that the enable itself created.
@@ -125,8 +125,8 @@ answers the way it always does for that state.
 - **Token budgets.** np has no tokenizer for a remote model, so `max_tokens` is not enforced for this provider. A chunk the
   server rejects as too long arrives as `EndpointStatus`.
 - **Retries.** A failed request is reported, not retried. The next `np embed` resumes from the chunks that are still owed.
-- **Holding the provider between requests in `np serve`.** There are no weights to keep resident, so `models.warm` has
-  nothing to warm for this provider and reports no embedder.
+- **Holding the provider between requests in `np serve`.** There are no weights to keep resident, so `models.warm` answers
+  `loaded: false` for this provider, with a note saying the endpoint holds its own model.
 
 ## 7. How it is tested
 

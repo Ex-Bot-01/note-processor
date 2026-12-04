@@ -124,7 +124,7 @@ far as it can on vectors and reports where it stopped. Four things worth knowing
 | `np search <workspace> <query>` | ranks notes and figures. `--limit N`, `--mode hybrid\|semantic\|keyword`, `--prefix` (match words at a word beginning), `--rerank` (optional cross-encoder, local weights only, never fetches) | nothing — it opens the database and only `SELECT`s |
 | `np setup <workspace> [--yes]` | scan → fetch if missing → embed, one report | index, maybe the artifact, vectors |
 | `np models install \| fetch \| hash \| list …` | puts model bytes in place, per workspace | `<data_dir>/workspaces/<key>.models/` |
-| `np embeddings enable <id> \| disable` | turns the embedding model on or off in np's config. **Fetches nothing** | `config.toml`, `[embeddings]` |
+| `np embeddings enable <id> \| disable` | turns the embedding model on or off in np's config. **Fetches nothing**. `--provider openai-compatible --dim N` takes vectors from a self-hosted server named by `NP_EMBED_BASE_URL` instead ([F53](docs/design-f53-embedding-endpoint.md)) | `config.toml`, `[embeddings]` |
 
 Every command except `np serve` — whose stdout *is* the protocol — and `np models hash` takes `--json`. Exit codes mean what they say:
 **0** success (including "nothing to do" and "nothing indexed"), **1** anything the runtime refused, **2** an argv error.

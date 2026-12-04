@@ -579,6 +579,9 @@ What remains genuinely open for review or measurement, not for preference: wheth
 (§5, R7c), what an mmap-first load actually reads from disk (R6d, decides §12's digest cost), and whether the token ceiling — 8,192 since
 decision C, paired with `REQUESTED_CTX` — belongs beside the provider rather than in a global constant (§5's own note on the MiniLM fallback).
 
+**Superseded in part by [ADR 0012](adr/0012-embeddings-may-come-from-an-endpoint.md):** the spelling below is no longer refused —
+`openai-compatible` is a working provider ([F53](design-f53-embedding-endpoint.md)). The paragraph is kept as the reasoning it was.
+
 **For review (folded into §2/§5/§7 above):** whether the `openai-compatible` spelling should be deleted or kept-parseable-
 and-refused — resolved here in favour of **keeping it parseable and refusing at `Config::load`**, because deletion alone
 would fail an existing config with serde's verbatim "unknown variant" text (which `ConfigError::Parse` passes through) and

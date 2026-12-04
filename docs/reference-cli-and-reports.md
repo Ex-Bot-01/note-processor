@@ -13,6 +13,8 @@ np search <workspace> <query> [--limit N] [--mode M] [--rerank | --no-rerank] [-
                                                                   # --limit defaults to 10, --mode and the rerank flags default to config
 np models install|fetch|hash|list …
 np embeddings enable <id> [--json]        # turn the embedding model on in config.toml; fetches nothing (#7)
+np embeddings enable <model> --provider openai-compatible --dim N [--prefix-doc P] [--prefix-query Q] [--json]
+                                          # vectors from a self-hosted server named by NP_EMBED_BASE_URL (F53)
 np embeddings disable [--json]            # provider = "none"; the model you chose stays in the file
 np items <workspace> [--state S]... [--since D] [--until D] [--prefix P] [--exclude P]... [--anchor A] [--limit N] [--json]
                                           # the tasks the last scan stored, with anchor, nesting and date
@@ -162,7 +164,7 @@ hit it, not only in `hybrid`:
 | `vectors` | whether this workspace **holds vectors at all** — deliberately the truth about the index, and still `true` on a run that could not use them (F45's ruling: a reader that sees `false` goes and re-fetches 309 MB it does not need) |
 | `indexed` | whether anyone has ever **scanned** this workspace. `false` with an empty `hits` means "this folder is not indexed", which is a different sentence from "nothing here matches" — and until #5 the two were indistinguishable, because every other key describes the answer rather than the vault |
 | `reason`, `note` | why a half was missing: the token to branch on, and the prose for a human. One token, one fact per run, so it cannot also carry "not indexed" — that is what `indexed` is for. **Issue #11**: `mode:"semantic"` on a workspace with no vectors gets `semantic-without-vectors` rather than `null`, because an empty meanings-only list with no reason attached reads as "nothing matched" to anyone reading it |
-| `fetched`, `offline` | what auto-fetch downloaded (**F38**), and whether it was tried and failed |
+| `fetched`, `offline` | what auto-fetch downloaded (**F38**), and whether it was tried and failed. `offline` is also `true` when an `openai-compatible` endpoint was down, beside `reason: "endpoint-unreachable"`: the answer then came from keywords (**F53**) |
 
 And with vectors present, `hybrid` fuses both lists. The same two-note vault after `np embed`, queried `"broker lag"` — one
 real run, both channels, on a `--features local-model` build:
@@ -413,6 +415,7 @@ model = "embeddinggemma-2"
 | `provider`, `model` | what the config says **after** the call, read back through the loader every run uses |
 | `fetch` | `{bytes_total, members}` for a first `embed`, from the same pin table as `models list`'s `pinned` and the terminal consent prompt (**#3**), or `null` when an `embed` would download nothing |
 | `persisted_to` | which file now carries the decision — `null` only when nothing resolved a config path *and* there was nothing to write |
+| `endpoint` | only for `--provider openai-compatible`: `{model_id, dim, base_url_set, api_key_set}` — the id vectors are stored under, the width, and whether `NP_EMBED_BASE_URL` and `NP_EMBED_API_KEY` are set in this shell, as booleans and never as values ([F53](design-f53-embedding-endpoint.md)) |
 
 ```console
 $ np embeddings disable
